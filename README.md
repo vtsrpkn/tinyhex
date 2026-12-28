@@ -18,6 +18,8 @@ build/tinyhex voice.ogg      # transcribes an audio or video file to stdout
 
 Switch to the tinyhex keyboard in any app, tap the big button, speak, tap again: the text appears at the cursor. Recording and recognition both happen inside the keyboard, offline. Needs iOS 26.
 
+Touching the button starts opening the microphone without waiting for the finger to lift. The keyboard prepares the audio pipeline at the same time, and queues sound while the model loads. The red stop button and vibration mark the first audio buffer. iOS can still take a moment to open the microphone; it isn't kept on between dictations.
+
 ```sh
 scripts/ios.sh --test       # dictates a spoken phrase in the simulator
 scripts/ios.sh --install    # builds for the connected iPhone and installs

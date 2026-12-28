@@ -1,6 +1,7 @@
 // The capture page follows github.com/stephancill/ios-keyboard-dictation (MIT, (c) 2026 Stephan Cilliers).
 import UIKit
 import WebKit
+import os
 
 /// Records inside the keyboard. iOS refuses the microphone to a keyboard, but not to a web page the keyboard shows, so
 /// an invisible page records and sends the sound here as 16 kHz mono 16-bit samples.
@@ -15,6 +16,10 @@ final class Microphone: NSObject {
     private var ready = false
     private var startWhenReady = false
     private var running = false
+    private var generation = 0
+    private var requestedAt = 0.0
+    private var awaitingAudio = false
+    private let log = Logger(subsystem: "tinyhex", category: "capture")
     private var heartbeat: Timer?
 
     override init() {
@@ -45,16 +50,26 @@ final class Microphone: NSObject {
     func start() {
         guard !running else { return }
         running = true
+        generation += 1
+        requestedAt = CACurrentMediaTime()
+        awaitingAudio = true
         #if targetEnvironment(simulator)
         startReplay()
         #else
         if ready { capture() } else { startWhenReady = true }
+        let id = generation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+            guard let self, id == generation, running, awaitingAudio else { return }
+            fail("no audio from the microphone")
+        }
         #endif
     }
 
     /// Stops after a moment, so that the last syllable still waiting in the page's buffer arrives.
     func stop(done: @escaping () -> Void) {
+        let id = generation
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [self] in
+            guard running, id == generation else { return }
             halt()
             done()
         }
@@ -72,7 +87,11 @@ final class Microphone: NSObject {
         heartbeat = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { _ = self?.web.evaluateJavaScript("beat = performance.now(); 0") }
         }
-        web.evaluateJavaScript("start(); 0")
+        let id = generation
+        web.evaluateJavaScript("start(\(id)); 0") { [weak self] _, error in
+            guard let self, id == generation, error != nil else { return }
+            fail("could not start the recorder")
+        }
     }
 
     private func fail(_ reason: String) {
@@ -83,22 +102,33 @@ final class Microphone: NSObject {
 
     fileprivate func receive(_ body: Any) {
         guard let m = body as? [String: Any], let type = m["type"] as? String else { return }
-        switch type {
-        case "ready":
+        if type == "ready" {
             ready = true
             if startWhenReady {
                 startWhenReady = false
                 capture()
             }
-        case "started":
-            if running { onStarted?() }
+            return
+        }
+        guard running, m["id"] as? Int == generation else { return }
+        switch type {
         case "audio":
-            guard running, let s = m["data"] as? String, let data = Data(base64Encoded: s) else { return }
-            onAudio?(data, (m["rms"] as? NSNumber)?.floatValue ?? 0)
+            guard let s = m["data"] as? String, let data = Data(base64Encoded: s), !data.isEmpty else { return }
+            deliver(data, (m["rms"] as? NSNumber)?.floatValue ?? 0)
         case "failed":
             fail(m["reason"] as? String ?? "unknown")
         default: break
         }
+    }
+
+    private func deliver(_ data: Data, _ rms: Float) {
+        if awaitingAudio {
+            awaitingAudio = false
+            let elapsed = Int((CACurrentMediaTime() - requestedAt) * 1000)
+            log.notice("First audio buffer after \(elapsed, privacy: .public) ms")
+            onStarted?()
+        }
+        onAudio?(data, rms)
     }
 
     #if targetEnvironment(simulator)
@@ -109,7 +139,6 @@ final class Microphone: NSObject {
 
     private func startReplay() {
         guard let wav = FileManager.default.contents(atPath: Self.wav) else { return fail("no \(Self.wav)") }
-        onStarted?()
         var at = 44
         heartbeat = Timer.scheduledTimer(withTimeInterval: 0.064, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -122,7 +151,7 @@ final class Microphone: NSObject {
                 let chunk = wav.subdata(in: at..<min(at + 2048, wav.count))
                 at += 2048
                 let sum = chunk.withUnsafeBytes { $0.bindMemory(to: Int16.self).reduce(Float(0)) { $0 + pow(Float($1) / 32768, 2) } }
-                self.onAudio?(chunk, sqrt(sum / 1024))
+                self.deliver(chunk, sqrt(sum / 1024))
             }
         }
     }
@@ -141,7 +170,7 @@ final class Microphone: NSObject {
     var beat = 0;
     let end = () => {};
     window.stop = () => end();
-    window.start = async () => {
+    window.start = async id => {
       end();
       let over = false, stream, context, source, node, watchdog;
       const close = () => {
@@ -152,25 +181,24 @@ final class Microphone: NSObject {
         source?.disconnect();
         stream?.getTracks().forEach(t => t.stop());
         context?.close().catch(() => {});
+        try { navigator.audioSession.type = 'auto'; } catch (_) {}
       };
-      const fail = reason => { if (!over) { close(); post({ type: 'failed', reason }); } };
+      const fail = reason => { if (!over) { close(); post({ id, type: 'failed', reason }); } };
       end = close;
       beat = performance.now();
       try {
         try { navigator.audioSession.type = 'play-and-record'; } catch (_) {}
-        stream = await navigator.mediaDevices.getUserMedia({
-          audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-        });
-        if (over) { stream.getTracks().forEach(t => t.stop()); return; }
-        stream.getAudioTracks()[0].onended = () => fail('the microphone was taken away');
-        // Made only now: a context can take the sound away from other apps.
-        try { context = new AudioContext({ sampleRate: 16000 }); } catch (_) { context = new AudioContext(); }
-        await context.resume();
-        if (over) return;
-        context.onstatechange = () => { if (context.state !== 'running') fail('another app interrupted the recording'); };
+        // Prepare the audio graph while iOS opens the mic, not after the stream is live.
         watchdog = setInterval(() => { if (performance.now() - beat > 3000) fail('the keyboard stopped responding'); }, 500);
+        const opening = navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+        }).then(s => {
+          if (over) s.getTracks().forEach(t => t.stop());
+          else stream = s;
+        }, e => fail(e.name + ': ' + e.message));
+        try { context = new AudioContext({ sampleRate: 16000 }); } catch (_) { context = new AudioContext(); }
         const step = context.sampleRate / 16000;
-        node = context.createScriptProcessor(context.sampleRate <= 24000 ? 1024 : 4096, 1, 1);
+        node = context.createScriptProcessor(context.sampleRate <= 24000 ? 512 : 1024, 1, 1);
         let position = 0, sum = 0, count = 0;
         node.onaudioprocess = event => {
           const input = event.inputBuffer.getChannelData(0);
@@ -184,12 +212,17 @@ final class Microphone: NSObject {
               sum = 0; count = 0;
             }
           }
-          if (n > 0) post({ type: 'audio', data: encode(output.subarray(0, n)), rms: Math.sqrt(energy / input.length) });
+          if (n > 0 && !over) post({ id, type: 'audio', data: encode(output.subarray(0, n)), rms: Math.sqrt(energy / input.length) });
         };
+        await opening;
+        if (over) return;
+        stream.getAudioTracks()[0].onended = () => fail('the microphone was taken away');
         source = context.createMediaStreamSource(stream);
         source.connect(node);
         node.connect(context.destination);
-        post({ type: 'started' });
+        await context.resume();
+        if (over) return;
+        context.onstatechange = () => { if (context.state !== 'running') fail('another app interrupted the recording'); };
       } catch (e) { fail(e.name + ': ' + e.message); }
     };
     post({ type: 'ready' });

@@ -32,7 +32,10 @@ final class Dictation: @unchecked Sendable {
             pcm.removeAll(keepingCapacity: true)
             text.removeAll()
             do { try load() } catch let failure as Failure {
-                Task { @MainActor in failed(failure) }
+                Task { @MainActor [self] in
+                    // An old load error must not stop a fresh tap after cancellation.
+                    if current.withLock({ $0 }) == id { failed(failure) }
+                }
             } catch {}
         }
     }

@@ -13,6 +13,7 @@ final class KeyboardViewController: UIInputViewController {
     private var phase = Phase.idle { didSet { show() } }
     private var note = ""
     private var visible = false
+    private var startedOnTouch = false
     private var repeatTimer: Timer?
 
     private let status = UILabel()
@@ -43,6 +44,12 @@ final class KeyboardViewController: UIInputViewController {
         show()
     }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        // Load only the local page during the keyboard animation. No audio session until touch-down.
+        if hasFullAccess { mic.attach(to: view) }
+    }
+
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         visible = true
@@ -51,14 +58,15 @@ final class KeyboardViewController: UIInputViewController {
         show()
         #if targetEnvironment(simulator)
         // scripts/ios.sh --test: dictate the whole recording without a finger.
-        mic.onReplayed = { [weak self] in self?.tapTalk() }
-        if mic.hasReplay { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.tapTalk() } }
+        mic.onReplayed = { [weak self] in self?.simulateTap() }
+        if mic.hasReplay { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.simulateTap() } }
         #endif
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         visible = false
+        startedOnTouch = false
         repeatTimer?.invalidate()
         if phase == .recording {
             mic.halt()
@@ -83,7 +91,29 @@ final class KeyboardViewController: UIInputViewController {
         set { UserDefaults.standard.set(newValue, forKey: Self.heldKey) }
     }
 
+    #if targetEnvironment(simulator)
+    private func simulateTap() {
+        talk.sendActions(for: .touchDown)
+        talk.sendActions(for: .touchUpInside)
+    }
+    #endif
+
+    // Start on contact. Stop, held-text insertion and VoiceOver activation still commit on release.
+    @objc private func touchTalk() {
+        startedOnTouch = phase == .idle && allowed && held == nil
+        if startedOnTouch { begin() }
+    }
+
+    @objc private func abortTouch() {
+        if startedOnTouch && (phase == .starting || phase == .recording) { cancel() }
+        startedOnTouch = false
+    }
+
     @objc private func tapTalk() {
+        if startedOnTouch {
+            startedOnTouch = false
+            return
+        }
         switch phase {
         case .idle:
             guard allowed else { return }
@@ -92,22 +122,27 @@ final class KeyboardViewController: UIInputViewController {
                 insert(text)
                 return show()
             }
-            note = ""
-            level.clear()
-            phase = .starting
-            Self.dictation.begin { [weak self] failure in
-                switch failure {
-                case .memory(let free): self?.fail("iOS left the keyboard only \(free) MB. Close some apps and try again.")
-                case .model(let why): self?.fail("The model did not load: \(why)")
-                }
-            }
-            mic.start()
+            begin()
         case .recording:
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             phase = .working
             mic.stop { [weak self] in self?.finish(note: "") }
         case .starting, .working: break
         }
+    }
+
+    private func begin() {
+        note = ""
+        level.clear()
+        // The model loads on the decoder queue. Incoming audio waits there, not at the microphone.
+        Self.dictation.begin { [weak self] failure in
+            switch failure {
+            case .memory(let free): self?.fail("iOS left the keyboard only \(free) MB. Close some apps and try again.")
+            case .model(let why): self?.fail("The model did not load: \(why)")
+            }
+        }
+        phase = .starting
+        mic.start()
     }
 
     private func finish(note: String) {
@@ -169,7 +204,13 @@ final class KeyboardViewController: UIInputViewController {
         cancelKey.isHidden = !recording && phase != .starting
         level.isHidden = !recording || reduceMotion
         status.isHidden = phase != .idle
-        talk.isHidden = busy
+        // Hiding the button on touch-down would cancel the touch before the finger lifts.
+        talk.isHidden = phase == .working
+        if phase == .starting {
+            talk.fill = .clear
+            talk.tintColor = .clear
+            talk.isAccessibilityElement = false
+        }
         progress.isHidden = !busy
         if busy && !reduceMotion { spinner.startAnimating() } else { spinner.stopAnimating() }
 
@@ -216,12 +257,15 @@ final class KeyboardViewController: UIInputViewController {
         status.adjustsFontSizeToFitWidth = true
         status.minimumScaleFactor = 0.85
         status.accessibilityIdentifier = "status"
+        talk.addTarget(self, action: #selector(touchTalk), for: .touchDown)
         talk.addTarget(self, action: #selector(tapTalk), for: .touchUpInside)
+        talk.addTarget(self, action: #selector(abortTouch), for: [.touchCancel, .touchUpOutside])
 
         progress.font = .systemFont(ofSize: 17, weight: .medium)
         spinner.color = .label
         spinner.isAccessibilityElement = false
         let activity = UIStackView(arrangedSubviews: [spinner, progress])
+        activity.isUserInteractionEnabled = false
         activity.axis = .vertical
         activity.alignment = .center
         activity.spacing = 12
