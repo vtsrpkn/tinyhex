@@ -48,3 +48,16 @@ test "the window lists history newest first and copies on click" {
     )
     assert got == .Some(Msg.Copy(1))
 }
+
+test "the indicator shows while recording and until the text arrives" {
+    let a = idle()
+    assert !a.hud_visible()
+    let _ = a.on_key(.Down, 1000)
+    assert a.hud_visible()
+    for _ in 0..100u64 { a.add_level(0.5) }
+    assert a.levels.len() == 28
+    let _ = a.on_key(.Up, 2000)
+    assert a.hud_visible()
+    a.pending = 0
+    assert !a.hud_visible()
+}

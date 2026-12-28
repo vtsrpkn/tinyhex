@@ -1,4 +1,4 @@
-/// Entry point: `tinyhex` opens the app, `tinyhex FILE.f32...` transcribes raw 16 kHz mono f32 files to stdout.
+/// Entry point: `tinyhex` opens the app, `tinyhex FILE...` transcribes audio or video files to stdout.
 namespace tinyhex
 
 priv fn model_path(dir: str, name: str) -> str { std.path.join(std.path.join(dir, "models"), name) }
@@ -15,10 +15,36 @@ priv fn start(interactive: u64) -> i32 needs { Host, std.sys.Fs } {
 
 /// Takes the oldest finished recording and returns its joined text.
 priv fn take_text() -> str needs { Host } {
-    let en = read_text() { mut b => Host.result(0, mut b) }
-    let ru = read_text() { mut b => Host.result(1, mut b) }
-    let _ = Host.result_pop()
+    let en = read_text() { mut b => Host.result(0, 0, mut b) }
+    let ru = read_text() { mut b => Host.result(0, 1, mut b) }
+    let _ = Host.result_pop(0)
     transcript(en, ru)
+}
+
+/// Takes the oldest finished file: its name, and its text unless it could not be read.
+priv fn take_file() -> (str, Option<str>) needs { Host } {
+    let en = read_text() { mut b => Host.result(1, 0, mut b) }
+    let ru = read_text() { mut b => Host.result(1, 1, mut b) }
+    let name = read_text() { mut b => Host.result(1, 2, mut b) }
+    let text: Option<str> = if Host.result_pop(1) == 1 { .Some(file_transcript(en, ru)) } else { .None }
+    (move name, move text)
+}
+
+priv fn save(mut a: App, move e: Entry, dir: str) needs { Host, std.sys.Fs } {
+    try { append_history(dir, e)? } catch { _ => a.error = "Could not save history" }
+    let label = label_of(e)
+    a.add(move e, move label)
+}
+
+priv fn label_of(e: Entry) -> str needs { Host } {
+    let when = read_text() { mut b => Host.time_label(e.at_ms, mut b) }
+    if e.source.is_empty() { when } else { "$when · ${e.source}" }
+}
+
+priv fn use_key(mut a: App, key: u64) needs { Host } {
+    a.key = key
+    a.key_name = read_text() { mut b => Host.key_name(key, mut b) }
+    Host.set_key(key)
 }
 
 priv fn cli(files: Vec<str>) -> u8 needs { Host, std.sys.Fs, std.sys.Stdio } {
@@ -27,18 +53,18 @@ priv fn cli(files: Vec<str>) -> u8 needs { Host, std.sys.Fs, std.sys.Stdio } {
         return 1
     }
     for f in files {
-        if Host.feed_file(std.bytes.of_str(f)) == 0 {
+        Host.add_file(std.bytes.of_str(f))
+        let _ = Host.wait()
+        let (_, text) = take_file()
+        let .Some(got) = move text else {
             std.sys.Stdio.eprintln("cannot read $f")
             return 1
         }
-        let _ = Host.wait()
-        let line = "${take_text()}\n"
+        let line = "$got\n"
         try { std.sys.Stdio.write_out(line)? } catch { _ => return 1 }
     }
     0
 }
-
-priv fn time_label(ms: u64) -> str needs { Host } { read_text() { mut b => Host.time_label(ms, mut b) } }
 
 priv fn on_event(mut a: App, ev: Event, dir: str, mut cmds: ui.Cmds<Msg>) needs { Host, std.sys.Fs } {
     match ev {
@@ -54,13 +80,46 @@ priv fn on_event(mut a: App, ev: Event, dir: str, mut cmds: ui.Cmds<Msg>) needs 
             let text = take_text()
             if text.is_empty() { return }
             let _ = Host.paste(std.bytes.of_str(text))
-            let e = Entry { at_ms: Host.now_ms(), text: move text }
-            try { append_history(dir, e)? } catch { _ => a.error = "Could not save history" }
-            let label = time_label(e.at_ms)
-            a.add(move e, move label)
+            save(mut a, Entry { at_ms: Host.now_ms(), text: move text }, dir)
+        }
+        .Key => {
+            a.capturing = false
+            let key = Host.captured()
+            if key == 0 { return }
+            use_key(mut a, key)
+            try {
+                std.sys.Fs.make_dir_all(dir)?
+                std.sys.write_text(std.path.join(dir, "key"), "$key")?
+            } catch { _ => a.error = "Could not save the key" }
+        }
+        .Hover => a.hover = true
+        .Leave => a.hover = false
+        .File => {
+            a.files += 1
+            a.error = ""
+        }
+        .FileDone => {
+            if a.files > 0 { a.files -= 1 }
+            a.progress = 0.0
+            let (name, text) = take_file()
+            match move text {
+                .None => a.error = "Could not read $name"
+                .Some(s) => {
+                    if s.is_empty() { a.error = "No speech found in $name" } else {
+                        save(mut a, Entry { at_ms: Host.now_ms(), text: move s, source: move name }, dir)
+                    }
+                }
+            }
         }
         _ => match a.on_key(ev, Host.now_ms()) {
-            .Start => Host.rec_start()
+            .Start => {
+                let xy: [f32; 2] = [0.0, 0.0]
+                Host.hud_origin(HUD_W, mut xy)
+                a.hud_x = xy[0]
+                a.hud_y = xy[1]
+                let _ = Host.level()
+                Host.rec_start()
+            }
             .Stop => Host.rec_stop()
             .Discard => Host.rec_cancel()
             .Nothing => {}
@@ -82,21 +141,23 @@ priv fn on_msg(mut a: App, move msg: Msg, dir: str, mut cmds: ui.Cmds<Msg>) need
             a.trusted = Host.trusted() == 1
             a.mic = Host.mic_status()
         }
-        .Hide => a.visible = false
+        .Level => a.add_level(Host.level())
+        .Progress => a.progress = Host.progress()
+        .Rebind => {
+            a.capturing = !a.capturing
+            Host.capture(if a.capturing { 1 } else { 0 })
+        }
+        .Hide => {
+            a.visible = false
+            a.capturing = false
+            Host.capture(0)
+        }
         .Copy(i) => {
             Host.copy(std.bytes.of_str(a.entries[i].text))
             a.copied = .Some(i)
             cmds.after(std.time.millis(1500), Msg.Uncopy)
         }
         .Uncopy => a.copied = .None
-        .PickKey(code) => {
-            a.key = code
-            Host.set_key(code)
-            try {
-                std.sys.Fs.make_dir_all(dir)?
-                std.sys.write_text(std.path.join(dir, "key"), "$code")?
-            } catch { _ => {} }
-        }
         .Settings(pane) => Host.open_settings(pane)
         .AskClear => a.confirm_clear = true
         .KeepHistory => a.confirm_clear = false
@@ -114,13 +175,11 @@ priv fn on_msg(mut a: App, move msg: Msg, dir: str, mut cmds: ui.Cmds<Msg>) need
 priv fn gui() -> u8 needs { Host, std.sys.Fs, std.sys.Env, ui.WindowHost } {
     let dir = data_dir()
     let a = App { entries: load_history(dir) }
-    for e in a.entries { a.labels.push(time_label(e.at_ms)) }
-    a.key = try { std.num.parse_u64(std.sys.Fs.read_text(std.path.join(dir, "key"))?.trim())? } catch { _ => 54 }
-    if a.key != KEYS[1] && a.key != KEYS[2] { a.key = 54 }
-    Host.set_key(a.key)
+    for e in a.entries { a.labels.push(label_of(e)) }
+    use_key(mut a, try { std.num.parse_u64(std.sys.Fs.read_text(std.path.join(dir, "key"))?.trim())? } catch { _ => 54 })
     let fd = start(1)
     if fd < 0 { return 1 }
-    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     r.set_quit_policy(.Explicit)
     let menu = false
@@ -128,7 +187,7 @@ priv fn gui() -> u8 needs { Host, std.sys.Fs, std.sys.Env, ui.WindowHost } {
         let more = r.next(
             mut a,
             { s, mut sh =>
-                sh.window_with(ui.app.MAIN, "tinyhex", ui.app.WindowSpec {
+                sh.window_with(Win.Main, "tinyhex", ui.app.WindowSpec {
                     kind: .Standard {
                         initial_size: ui.app.Size.new(560.0, 520.0)
                         min: .Some(ui.app.Size.new(460.0, 300.0))
@@ -136,10 +195,20 @@ priv fn gui() -> u8 needs { Host, std.sys.Fs, std.sys.Env, ui.WindowHost } {
                     }
                 })
                 sh.on_close(Msg.Hide)
+                sh.window_with(Win.Hud, "tinyhex indicator", ui.app.WindowSpec {
+                    kind: .OverlayHud {
+                        size: ui.app.Size.new(HUD_W, HUD_H)
+                        origin: .Some(ui.app.Point.new(s.hud_x, s.hud_y))
+                        ignores_mouse: true
+                        visible: s.hud_visible()
+                    }
+                })
+                if s.files > 0 { sh.every("progress", std.time.millis(250), Msg.Progress) }
+                if s.phase == .Recording { sh.every("level", std.time.millis(33), Msg.Level) }
                 sh.fd(fd, Msg.Host)
                 sh.every("tick", std.time.seconds(1), Msg.Tick)
             },
-            { _, s, mut v => draw(s, mut v) },
+            { win, s, mut v => if win == .Hud { draw_hud(s, mut v) } else { draw(s, mut v) } },
             { mut s, move msg, mut cmds => on_msg(mut s, move msg, dir, mut cmds) },
         )
         if !more { return 0 }

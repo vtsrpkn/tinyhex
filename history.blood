@@ -5,6 +5,8 @@ namespace tinyhex
 pub struct Entry {
     pub at_ms: u64
     pub text: str
+    /// File name when the text came from a dropped file.
+    pub source: str = ""
 }
 
 pub fn data_dir() -> str needs { std.sys.Env } {

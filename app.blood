@@ -3,6 +3,7 @@ namespace tinyhex
 
 pub const MIN_HOLD_MS: u64 = 250
 priv const SHOWN: u64 = 200
+priv const PREVIEW_BYTES: u64 = 700
 
 @derive(Copy, Eq, Show)
 pub enum Phase { Loading, Failed, Idle, Recording }
@@ -14,6 +15,14 @@ pub struct App {
     /// Recordings handed to the model whose text has not arrived yet.
     pub pending: u64 = 0
     pub key: u64 = 54
+    pub key_name: str = "Right ⌘"
+    /// Waiting for the user to press the new key.
+    pub capturing: bool = false
+    /// Dropped files not finished yet, and how far the current one is.
+    pub files: u64 = 0
+    pub progress: f32 = 0.0
+    /// Files are being dragged over the window.
+    pub hover: bool = false
     pub trusted: bool = true
     pub mic: u64 = 2
     pub visible: bool = true
@@ -23,10 +32,14 @@ pub struct App {
     pub copied: Option<u64> = .None
     pub confirm_clear: bool = false
     pub error: str = ""
+    /// Recent loudness, newest last, each 0 to 1.
+    pub levels: Vec<f32> = []
+    pub hud_x: f32 = 0.0
+    pub hud_y: f32 = 0.0
 }
 
 @derive(Copy, Eq, Show)
-pub enum Msg { Host, Tick, Hide, Copy(u64), Uncopy, PickKey(u64), Settings(u64), AskClear, KeepHistory, Clear }
+pub enum Msg { Host, Tick, Level, Hide, Copy(u64), Uncopy, Rebind, Progress, Settings(u64), AskClear, KeepHistory, Clear }
 
 /// What the host must do after a key event.
 @derive(Copy, Eq, Show)
@@ -39,6 +52,7 @@ pub fn App.on_key(mut a: App, ev: Event, now_ms: u64) -> Act {
             if a.phase != .Idle { return .Nothing }
             a.phase = .Recording
             a.down_at = now_ms
+            a.levels.clear()
             .Start
         }
         .Up => {
@@ -68,22 +82,59 @@ pub fn App.icon(a: App) -> u64 {
     if a.phase == .Recording { 1 } else if a.pending > 0 || a.phase == .Loading { 2 } else { 0 }
 }
 
-pub const KEYS: [u64; 3] = [54, 61, 63]
+/// Which window is being drawn.
+@derive(Copy, Eq, Show)
+pub enum Win { Main, Hud }
 
-pub fn key_name(code: u64) -> str {
-    match code {
-        61 => "Right ⌥"
-        63 => "fn"
-        _ => "Right ⌘"
+pub const HUD_W: f32 = 176.0
+pub const HUD_H: f32 = 40.0
+priv const BARS: u64 = 28
+
+pub fn App.hud_visible(a: App) -> bool { a.phase == .Recording || a.pending > 0 }
+
+pub fn App.add_level(mut a: App, level: f32) {
+    if a.levels.len() >= BARS { a.levels = a.levels.slice(1, a.levels.len()) }
+    a.levels.push(level)
+}
+
+/// The indicator over other apps: a red dot and live loudness while recording, then "Transcribing…".
+pub fn draw_hud(a: App, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let pill = v.style(ui.Style {
+        bg: .Some(t.bg)
+        border_w: 1.0
+        border: .Some(t.border)
+        corners: .Capsule
+        pad: ui.Insets.xy(14.0, 0.0)
+    })
+    v.row("hud", ui.Box { h: .Fill, gap: 10.0, align: .Center, style: pill }) { mut v =>
+        if a.phase != .Recording {
+            let st = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), color: .Some(t.muted) })
+            v.text_box("wait", "Transcribing…", .Fill, .Hug, st)
+            return
+        }
+        let dot = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xFF453A, 1.0)), corners: .Capsule })
+        v.rect("dot", ui.Box { w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 }, style: dot })
+        let bar = v.style(ui.Style { bg: .Some(t.text), corners: .Capsule })
+        v.row("bars", ui.Box { h: .Fill, gap: 2.0, align: .Center }) { mut v =>
+            for i in 0..BARS {
+                // Bars enter from the right; the missing ones on the left are silence.
+                let missing = BARS - a.levels.len()
+                let level: f32 = if i < missing { 0.0 } else { a.levels[i - missing] }
+                v.row_ix(i, ui.Box { w: .Fixed { pt: 2.5 }, h: .Fixed { pt: 2.5 + level * 21.0 }, style: bar }) { mut _ => {} }
+            }
+        }
     }
 }
 
 priv fn headline(a: App) -> str {
+    if a.hover { return "Drop to transcribe" }
+    if a.capturing { return "Press the new key" }
     match a.phase {
         .Loading => "Loading the model…"
         .Failed => "The model did not load"
         .Recording => "Listening…"
-        .Idle => if a.pending > 0 { "Transcribing…" } else { "Hold ${key_name(a.key)} and speak" }
+        .Idle => if a.pending > 0 { "Transcribing…" } else { "Hold ${a.key_name} and speak" }
     }
 }
 
@@ -98,18 +149,27 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
                 color: .Some(if a.phase == .Recording { red } else { t.text })
             })
             v.text_box("title", headline(a), .Fill, .Hug, title)
-            let names = [key_name(KEYS[0]), key_name(KEYS[1]), key_name(KEYS[2])]
-            let choice: u64 = if a.key == KEYS[1] { 1 } else if a.key == KEYS[2] { 2 } else { 0 }
-            ui.kit.segments(mut v, "key", names, choice, 240.0, .Dark) { i => Msg.PickKey(KEYS[i]) }
+            if a.capturing {
+                let small = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+                v.text("how", "A modifier, F-key or combination", small)
+                ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { size: .Sm }, .Dark, Msg.Rebind)
+            } else if a.trusted {
+                ui.kit.button(mut v, "rebind", "Change key", ui.kit.ButtonStyle { size: .Sm }, .Dark, Msg.Rebind)
+            }
         }
         if !a.error.is_empty() { ui.kit.callout(mut v, "error", .Danger, "", a.error, .Dark) }
         if !a.trusted {
             need(mut v, "ax", "Allow tinyhex in Accessibility. It needs this to see the key and paste text.", 0)
         }
         if a.mic == 1 { need(mut v, "mic", "Allow tinyhex to use the microphone.", 1) }
+        if a.files > 0 {
+            let st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.text) })
+            let more = if a.files > 1 { ", ${a.files - 1} more waiting" } else { "" }
+            v.text("files", "Transcribing a file: ${(a.progress * 100.0).to_u64()}%$more", st)
+        }
         if a.entries.is_empty() {
             let hint = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.muted) })
-            v.text("empty", "What you dictate appears here.", hint)
+            v.text("empty", "What you dictate appears here. You can also drop an audio or video file.", hint)
             v.spacer("fill", .Fill, .Fill)
         } else {
             v.scroll("list", ui.Box { h: .Fill, gap: 6.0 }) { mut v => rows(a, t, mut v) }
@@ -142,17 +202,24 @@ priv fn rows(a: App, t: ui.Theme, mut v: ui.View<Msg>) {
         v.col_ix(i, ui.Box { gap: 4.0, style: row }) { mut v =>
             v.on_click(Msg.Copy(i))
             v.text("when", if a.copied == .Some(i) { "Copied" } else { a.labels[i] }, small)
-            v.text_box("text", a.entries[i].text, .Fill, .Hug, body)
+            let e = a.entries[i]
+            v.text_box("text", preview(e.text), .Fill, .Hug, body)
         }
         k += 1
     }
+}
+
+/// The list shows the start of a long text; a click still copies all of it.
+priv fn preview(s: str) -> str {
+    if s.len() <= PREVIEW_BYTES { return s.clone() }
+    "${s[0..s.floor_char_boundary(PREVIEW_BYTES)]}…"
 }
 
 priv fn footer(a: App, t: ui.Theme, mut v: ui.View<Msg>) {
     let small = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(t.muted) })
     v.row("foot", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         let n = a.entries.len()
-        let note = if n > SHOWN { "Click to copy. Latest $SHOWN of $n." } else { "Click to copy." }
+        let note = if n > SHOWN { "Click to copy, drop a file to transcribe. Latest $SHOWN of $n." } else { "Click to copy, drop a file to transcribe." }
         v.text_box("note", if a.confirm_clear { "Delete all $n?" } else { note }, .Fill, .Hug, small)
         let sm = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
         if a.confirm_clear {

@@ -4,6 +4,8 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <AudioToolbox/AudioToolbox.h>
 #import <AVFoundation/AVFoundation.h>
+#import <Carbon/Carbon.h>
+#import <objc/runtime.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -11,7 +13,8 @@
 #include <unistd.h>
 #include "tinyasr.h"
 
-enum { EV_DOWN = 'd', EV_UP = 'u', EV_CANCEL = 'c', EV_OPEN = 'o', EV_QUIT = 'q', EV_READY = 'r', EV_FAILED = 'f', EV_RESULT = 't' };
+enum { EV_DOWN = 'd', EV_UP = 'u', EV_CANCEL = 'c', EV_OPEN = 'o', EV_QUIT = 'q', EV_READY = 'r', EV_FAILED = 'f', EV_RESULT = 't',
+       EV_KEY = 'k', EV_FILE = 'p', EV_FILE_DONE = 'x', EV_HOVER = 'h', EV_LEAVE = 'l' };
 enum { RATE = 16000, TAIL_MS = 150 };
 
 static int g_pipe[2] = {-1, -1};
@@ -48,16 +51,19 @@ static NSString *text_of(const uint8_t *s, size_t n) {
 
 @interface Result : NSObject {
 @public
-    NSData *en, *ru;
-    uint64_t ms;
+    NSData *en, *ru; // nil when a file could not be read
+    NSString *name;  // files only
 }
 @end
 @implementation Result
 @end
 
-static NSCondition *g_cond; // guards every Rec, g_jobs and g_results
+static NSCondition *g_cond; // guards every Rec and the arrays below
 static NSMutableArray<Rec *> *g_jobs;
-static NSMutableArray<Result *> *g_results;
+static NSMutableArray<NSString *> *g_files;
+static NSMutableArray<Result *> *g_results[2]; // 0 dictation, 1 files
+static tinyasr_models *g_model;
+static _Atomic float g_progress; // of the file being read, 0 to 1
 static char g_error[256];
 
 static void drain(tinyasr_file *f, NSMutableData *out) {
@@ -66,6 +72,14 @@ static void drain(tinyasr_file *f, NSMutableData *out) {
         [out appendBytes:s length:strlen(s)];
         [out appendBytes:"\n" length:1];
     }
+}
+
+static AudioStreamBasicDescription pcm_format(void) {
+    return (AudioStreamBasicDescription){
+        .mSampleRate = RATE, .mFormatID = kAudioFormatLinearPCM,
+        .mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
+        .mBytesPerPacket = 4, .mFramesPerPacket = 1, .mBytesPerFrame = 4, .mChannelsPerFrame = 1, .mBitsPerChannel = 32,
+    };
 }
 
 static Result *decode(const tinyasr_models *m, Rec *rec) {
@@ -96,22 +110,92 @@ static Result *decode(const tinyasr_models *m, Rec *rec) {
     Result *r = [Result new];
     r->en = out[0];
     r->ru = out[1];
-    r->ms = used / sizeof(float) * 1000 / RATE;
     return r;
+}
+
+// Reads anything CoreAudio opens, video sound tracks included, a few seconds at a time.
+static Result *decode_file(const tinyasr_models *m, NSString *path) {
+    Result *r = [Result new];
+    r->name = path.lastPathComponent;
+    ExtAudioFileRef in = NULL;
+    if (ExtAudioFileOpenURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], &in) != noErr) return r;
+    AudioStreamBasicDescription src = {0}, fmt = pcm_format();
+    UInt32 n = sizeof src;
+    SInt64 frames = 0;
+    ExtAudioFileGetProperty(in, kExtAudioFileProperty_FileDataFormat, &n, &src);
+    n = sizeof frames;
+    ExtAudioFileGetProperty(in, kExtAudioFileProperty_FileLengthFrames, &n, &frames);
+    OSStatus st = ExtAudioFileSetProperty(in, kExtAudioFileProperty_ClientDataFormat, sizeof fmt, &fmt);
+    double total = src.mSampleRate > 0 ? frames / src.mSampleRate * RATE : 0, done = 0;
+    tinyasr_file *f[2] = {tinyasr_file_new(m, "en", 0, NULL, 0), tinyasr_file_new(m, "ru", 0, NULL, 0)};
+    NSMutableData *out[2] = {[NSMutableData data], [NSMutableData data]};
+    NSMutableData *buf = [NSMutableData dataWithLength:RATE * 5 * sizeof(float)];
+    while (st == noErr) {
+        @autoreleasepool {
+            AudioBufferList abl = {.mNumberBuffers = 1, .mBuffers[0] = {1, (UInt32)buf.length, buf.mutableBytes}};
+            UInt32 got = RATE * 5;
+            st = ExtAudioFileRead(in, &got, &abl);
+            if (st != noErr || got == 0) break;
+            done += got;
+            for (int i = 0; i < 2; i++) {
+                tinyasr_file_push(f[i], buf.bytes, got);
+                drain(f[i], out[i]);
+            }
+            atomic_store(&g_progress, total > 0 ? (float)MIN(done / total, 1.0) : 0.0f);
+        }
+    }
+    for (int i = 0; i < 2; i++) {
+        tinyasr_file_finish(f[i]);
+        drain(f[i], out[i]);
+        tinyasr_file_free(f[i]);
+    }
+    ExtAudioFileDispose(in);
+    // A damaged end still leaves the text before it.
+    if (st == noErr || done > 0) {
+        r->en = out[0];
+        r->ru = out[1];
+    }
+    return r;
+}
+
+static void push_result(int kind, Result *r) {
+    [g_cond lock];
+    [g_results[kind] addObject:r];
+    [g_cond unlock];
+    emit(kind ? EV_FILE_DONE : EV_RESULT);
+}
+
+// Files have their own thread, so a long one never delays dictation. The model is shared and read-only.
+static void *file_worker(void *arg) {
+    (void)arg;
+    pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+    for (;;) {
+        @autoreleasepool {
+            [g_cond lock];
+            while (g_files.count == 0) [g_cond wait];
+            NSString *path = g_files[0];
+            [g_files removeObjectAtIndex:0];
+            [g_cond unlock];
+            atomic_store(&g_progress, 0.0f);
+            push_result(1, decode_file(g_model, path));
+        }
+    }
 }
 
 static void *worker(void *arg) {
     NSArray<NSString *> *paths = CFBridgingRelease(arg);
     pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED, 0);
-    tinyasr_models *m = tinyasr_load_file(paths[0].fileSystemRepresentation, paths[1].fileSystemRepresentation, g_error, sizeof g_error);
-    if (!m) {
+    g_model = tinyasr_load_file(paths[0].fileSystemRepresentation, paths[1].fileSystemRepresentation, g_error, sizeof g_error);
+    if (!g_model) {
         emit(EV_FAILED);
         return NULL;
     }
     int cores = 0;
     size_t n = sizeof cores;
     if (sysctlbyname("hw.perflevel0.physicalcpu", &cores, &n, NULL, 0) != 0 || cores < 1) cores = 2;
-    tinyasr_set_threads(m, (uint32_t)MIN(cores, 4));
+    tinyasr_set_threads(g_model, (uint32_t)MIN(cores, 4));
+    pthread_t files;
+    if (pthread_create(&files, NULL, file_worker, NULL) == 0) pthread_detach(files);
     emit(EV_READY);
     for (;;) {
         @autoreleasepool {
@@ -120,35 +204,33 @@ static void *worker(void *arg) {
             Rec *rec = g_jobs[0];
             [g_jobs removeObjectAtIndex:0];
             [g_cond unlock];
-            Result *r = decode(m, rec);
-            if (!r) continue;
-            [g_cond lock];
-            [g_results addObject:r];
-            [g_cond unlock];
-            emit(EV_RESULT);
+            Result *r = decode(g_model, rec);
+            if (r) push_result(0, r);
         }
     }
 }
 
-// Results come out in the order they were spoken. lang: 0 English pass, 1 Russian pass.
-uint64_t th_result(uint64_t lang, uint8_t *out, size_t cap) {
+// The oldest result of a kind (0 dictation, 1 file). part: 0 English pass, 1 Russian pass, 2 file name.
+uint64_t th_result(uint64_t kind, uint64_t part, uint8_t *out, size_t cap) {
     [g_cond lock];
-    Result *r = g_results.firstObject;
-    NSData *d = r ? (lang ? r->ru : r->en) : nil;
+    Result *r = g_results[kind & 1].firstObject;
+    NSData *d = !r ? nil : part == 0 ? r->en : part == 1 ? r->ru : [r->name dataUsingEncoding:NSUTF8StringEncoding];
     uint64_t n = copy_out(d.bytes, d.length, out, cap);
     [g_cond unlock];
     return n;
 }
 
-// Drops the first result and returns its length in milliseconds.
-uint64_t th_result_pop(void) {
+// Drops the oldest result. Returns 0 if its file could not be read.
+uint64_t th_result_pop(uint64_t kind) {
     [g_cond lock];
-    Result *r = g_results.firstObject;
-    uint64_t ms = r ? r->ms : 0;
-    if (r) [g_results removeObjectAtIndex:0];
+    NSMutableArray<Result *> *q = g_results[kind & 1];
+    uint64_t ok = q.count && q[0]->en ? 1 : 0;
+    if (q.count) [q removeObjectAtIndex:0];
     [g_cond unlock];
-    return ms;
+    return ok;
 }
+
+float th_progress(void) { return atomic_load(&g_progress); }
 
 uint64_t th_error(uint8_t *out, size_t cap) { return copy_out(g_error, strlen(g_error), out, cap); }
 
@@ -166,15 +248,12 @@ static void end_rec(Rec *rec, bool cancelled) {
     [g_cond unlock];
 }
 
-// Feeds a raw 16 kHz mono f32 file instead of the microphone (tests).
-uint64_t th_feed_file(const uint8_t *path, size_t n) {
-    NSData *d = [NSData dataWithContentsOfFile:text_of(path, n)];
-    if (!d) return 0;
-    Rec *rec = [Rec new];
-    rec->pcm = [d mutableCopy];
-    rec->done = YES;
-    push_job(rec);
-    return 1;
+// Queues an audio or video file.
+void th_add_file(const uint8_t *path, size_t n) {
+    [g_cond lock];
+    [g_files addObject:text_of(path, n)];
+    [g_cond broadcast];
+    [g_cond unlock];
 }
 
 // ---- Microphone --------------------------------------------------------------------------------
@@ -182,10 +261,15 @@ uint64_t th_feed_file(const uint8_t *path, size_t n) {
 static dispatch_queue_t g_audio; // owns g_queue and g_rec
 static AudioQueueRef g_queue;
 static Rec *g_rec;
+static _Atomic float g_peak; // loudest sample since the last th_level
 
 static void on_audio(void *user, AudioQueueRef q, AudioQueueBufferRef b, const AudioTimeStamp *t, UInt32 np, const AudioStreamPacketDescription *pd) {
     (void)t, (void)np, (void)pd;
     Rec *rec = (__bridge Rec *)user;
+    const float *s = b->mAudioData;
+    float peak = atomic_load(&g_peak);
+    for (UInt32 i = 0; i < b->mAudioDataByteSize / sizeof(float); i++) peak = MAX(peak, fabsf(s[i]));
+    atomic_store(&g_peak, peak);
     [g_cond lock];
     if (!rec->done && !rec->cancelled) [rec->pcm appendBytes:b->mAudioData length:b->mAudioDataByteSize];
     [g_cond broadcast];
@@ -212,11 +296,7 @@ void th_rec_start(void) {
         rec->pcm = [NSMutableData dataWithCapacity:RATE * sizeof(float) * 30];
         g_rec = rec;
         push_job(rec);
-        AudioStreamBasicDescription fmt = {
-            .mSampleRate = RATE, .mFormatID = kAudioFormatLinearPCM,
-            .mFormatFlags = kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
-            .mBytesPerPacket = 4, .mFramesPerPacket = 1, .mBytesPerFrame = 4, .mChannelsPerFrame = 1, .mBitsPerChannel = 32,
-        };
+        AudioStreamBasicDescription fmt = pcm_format();
         if (AudioQueueNewInput(&fmt, on_audio, (__bridge void *)rec, NULL, NULL, 0, &g_queue) != noErr) {
             g_queue = NULL;
             return;
@@ -240,6 +320,12 @@ void th_rec_cancel(void) {
     dispatch_async(g_audio, ^{ close_mic(true); });
 }
 
+// Loudness since the last call: 0 is -50 dB or quieter, 1 is full scale.
+float th_level(void) {
+    float p = atomic_exchange(&g_peak, 0.0f);
+    return p > 0.0f ? MIN(1.0f, MAX(0.0f, 1.0f + 20.0f * log10f(p) / 50.0f)) : 0.0f;
+}
+
 // 0 not asked yet, 1 refused, 2 allowed
 uint64_t th_mic_status(void) {
     switch ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio]) {
@@ -251,63 +337,144 @@ uint64_t th_mic_status(void) {
 
 // ---- Hold-to-talk key --------------------------------------------------------------------------
 
+// A key is a virtual key code plus required modifiers in bits 16-19. A lone modifier has none.
+enum { MOD_CMD = 1 << 16, MOD_OPT = 2 << 16, MOD_CTRL = 4 << 16, MOD_SHIFT = 8 << 16, KEY_ESC = 53 };
 static _Atomic uint64_t g_key = 54;
+static _Atomic bool g_capture;
+static _Atomic uint64_t g_captured;
 static CFMachPortRef g_tap;
-static bool g_down; // tap thread only
+static bool g_down;            // tap thread only
+static uint64_t g_capture_mod; // tap thread only: the modifier pressed alone so far
 
-// Device-dependent bit of each supported modifier (IOLLEvent.h); fn has only the generic one.
-static uint64_t key_bit(uint64_t code) {
+// Device-dependent bit of a modifier key (IOLLEvent.h), so left and right differ. fn has only the generic one. 0: not a modifier.
+static uint64_t mod_bit(uint64_t code) {
     switch (code) {
+        case 55: return 0x08;
         case 54: return 0x10;
+        case 58: return 0x20;
         case 61: return 0x40;
-        default: return kCGEventFlagMaskSecondaryFn;
+        case 56: return 0x02;
+        case 60: return 0x04;
+        case 59: return 0x01;
+        case 62: return 0x2000;
+        case 63: return kCGEventFlagMaskSecondaryFn;
+        default: return 0;
     }
 }
 
-static uint64_t key_mask(uint64_t code) {
-    switch (code) {
-        case 54: return kCGEventFlagMaskCommand;
-        case 61: return kCGEventFlagMaskAlternate;
-        default: return kCGEventFlagMaskSecondaryFn;
+static uint64_t mods_of(uint64_t flags) {
+    return (flags & kCGEventFlagMaskCommand ? MOD_CMD : 0) | (flags & kCGEventFlagMaskAlternate ? MOD_OPT : 0) |
+           (flags & kCGEventFlagMaskControl ? MOD_CTRL : 0) | (flags & kCGEventFlagMaskShift ? MOD_SHIFT : 0);
+}
+
+static bool is_function_key(uint64_t code) {
+    static const uint8_t f[] = {122, 120, 99, 118, 96, 97, 98, 100, 101, 109, 103, 111, 105, 107, 113, 106, 64, 79, 80, 90};
+    return memchr(f, (int)code, sizeof f) != NULL;
+}
+
+static void finish_capture(uint64_t key) {
+    atomic_store(&g_captured, key);
+    atomic_store(&g_capture, false);
+    g_capture_mod = 0;
+    emit(EV_KEY);
+}
+
+// Takes the next lone modifier, F-key or combination. A plain letter would make typing impossible, so it is ignored.
+static CGEventRef capture_key(CGEventType type, uint64_t code, uint64_t flags, CGEventRef e) {
+    if (type == kCGEventFlagsChanged) {
+        uint64_t bit = mod_bit(code);
+        if (flags & bit) {
+            g_capture_mod = g_capture_mod ? UINT64_MAX : code; // two modifiers wait for a key
+        } else {
+            if (g_capture_mod == code) finish_capture(code);
+            if (!mods_of(flags)) g_capture_mod = 0;
+        }
+        return e;
     }
+    if (type == kCGEventKeyDown) {
+        uint64_t mods = mods_of(flags);
+        if (code == KEY_ESC) finish_capture(0);
+        else if ((mods & ~(uint64_t)MOD_SHIFT) || is_function_key(code)) finish_capture(code | mods);
+    }
+    return NULL;
 }
 
 static CGEventRef on_key(CGEventTapProxy p, CGEventType type, CGEventRef e, void *user) {
     (void)p, (void)user;
-    uint64_t key = atomic_load(&g_key);
+    uint64_t key = atomic_load(&g_key), key_code = key & 0xFFFF, bit = mod_bit(key_code);
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
         CGEventTapEnable(g_tap, true);
         // The release may have been missed while the tap was off.
-        if (g_down && !(CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState) & key_mask(key))) {
+        if (g_down && !CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, (CGKeyCode)key_code)) {
             g_down = false;
             emit(EV_UP);
         }
         return e;
     }
-    uint64_t flags = CGEventGetFlags(e);
-    if (type == kCGEventFlagsChanged && (uint64_t)CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode) == key) {
-        bool down = (flags & key_bit(key)) != 0;
-        uint64_t others = (kCGEventFlagMaskCommand | kCGEventFlagMaskAlternate | kCGEventFlagMaskControl | kCGEventFlagMaskShift) & ~key_mask(key);
-        if (down && !g_down && !(flags & others)) {
+    uint64_t flags = CGEventGetFlags(e), code = (uint64_t)CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode);
+    if (atomic_load(&g_capture)) return capture_key(type, code, flags, e);
+    if (code == key_code) {
+        bool down = bit ? (flags & bit) != 0 : type == kCGEventKeyDown;
+        if (!bit && !g_down && (!down || mods_of(flags) != (key & ~0xFFFFuLL))) return e;
+        if (down && !g_down) {
+            // A modifier pressed after another one is the start of a shortcut.
+            uint64_t alone = mods_of(flags) & (mods_of(flags) - 1);
+            if (bit && (alone || (key_code == 63 && mods_of(flags)))) return e;
             g_down = true;
             emit(EV_DOWN);
         } else if (!down && g_down) {
             g_down = false;
             emit(EV_UP);
         }
-    } else if (g_down) {
-        // Another key makes it a normal shortcut such as Cmd+C, not dictation.
+        return bit ? e : NULL; // apps must not see the letter, its repeats or its release
+    }
+    if (g_down && bit && type != kCGEventKeyUp) {
+        // Another key makes a lone modifier a normal shortcut such as Cmd+C, not dictation.
         g_down = false;
         emit(EV_CANCEL);
     }
     return e;
 }
 
+void th_capture(uint64_t on) { atomic_store(&g_capture, on != 0); }
+
+// The key chosen in the last capture, 0 if cancelled.
+uint64_t th_captured(void) { return atomic_load(&g_captured); }
+
+uint64_t th_key_name(uint64_t key, uint8_t *out, size_t cap) {
+    static NSDictionary<NSNumber *, NSString *> *names;
+    if (!names) {
+        names = @{@54: @"Right ⌘", @55: @"Left ⌘", @58: @"Left ⌥", @61: @"Right ⌥", @59: @"Left ⌃", @62: @"Right ⌃", @56: @"Left ⇧",
+                  @60: @"Right ⇧", @63: @"fn", @49: @"Space", @36: @"↩", @48: @"⇥", @51: @"⌫", @117: @"⌦", @123: @"←", @124: @"→",
+                  @125: @"↓", @126: @"↑", @115: @"Home", @119: @"End", @116: @"Page Up", @121: @"Page Down", @122: @"F1", @120: @"F2",
+                  @99: @"F3", @118: @"F4", @96: @"F5", @97: @"F6", @98: @"F7", @100: @"F8", @101: @"F9", @109: @"F10", @103: @"F11",
+                  @111: @"F12", @105: @"F13", @107: @"F14", @113: @"F15", @106: @"F16", @64: @"F17", @79: @"F18", @80: @"F19", @90: @"F20"};
+    }
+    uint64_t code = key & 0xFFFF;
+    NSString *name = names[@(code)];
+    if (!name) {
+        TISInputSourceRef src = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
+        CFDataRef layout = src ? TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) : NULL;
+        UInt32 dead = 0;
+        UniChar ch[4];
+        UniCharCount n = 0;
+        if (layout) {
+            UCKeyTranslate((const UCKeyboardLayout *)CFDataGetBytePtr(layout), (UInt16)code, kUCKeyActionDisplay, 0, LMGetKbdType(),
+                           kUCKeyTranslateNoDeadKeysMask, &dead, 4, &n, ch);
+        }
+        name = n ? [NSString stringWithCharacters:ch length:n].uppercaseString : [NSString stringWithFormat:@"Key %llu", code];
+        if (src) CFRelease(src);
+    }
+    NSString *full = [NSString stringWithFormat:@"%@%@%@%@%@", key & MOD_CTRL ? @"⌃" : @"", key & MOD_OPT ? @"⌥" : @"",
+                                                key & MOD_SHIFT ? @"⇧" : @"", key & MOD_CMD ? @"⌘" : @"", name];
+    return copy_out(full.UTF8String, strlen(full.UTF8String), out, cap);
+}
+
 static void *key_thread(void *arg) {
     (void)arg;
     // An active tap needs only Accessibility, which pasting needs anyway; a listen-only one would add Input Monitoring.
     while (!AXIsProcessTrusted()) usleep(500000);
-    CGEventMask mask = CGEventMaskBit(kCGEventFlagsChanged) | CGEventMaskBit(kCGEventKeyDown);
+    CGEventMask mask = CGEventMaskBit(kCGEventFlagsChanged) | CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp);
     while (!(g_tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, on_key, NULL))) usleep(500000);
     CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(NULL, g_tap, 0), kCFRunLoopCommonModes);
     CFRunLoopRun();
@@ -412,11 +579,49 @@ void th_status(uint64_t mode) {
     g_item.button.image = img;
 }
 
+static NSArray<NSURL *> *dragged_files(id<NSDraggingInfo> info) {
+    return [info.draggingPasteboard readObjectsForClasses:@[NSURL.class] options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+}
+
+// AppKit hands a window's drags to its delegate, which belongs to the UI package and has no drop support of its own.
+static void accept_drops(NSWindow *w) {
+    id<NSWindowDelegate> d = w.delegate;
+    if (!d) return;
+    Class c = [(NSObject *)d class];
+    NSDragOperation (^enter)(id, id<NSDraggingInfo>) = ^NSDragOperation(id me, id<NSDraggingInfo> info) {
+        (void)me;
+        if (dragged_files(info).count == 0) return NSDragOperationNone;
+        emit(EV_HOVER);
+        return NSDragOperationCopy;
+    };
+    void (^leave)(id, id<NSDraggingInfo>) = ^(id me, id<NSDraggingInfo> info) { (void)me, (void)info; emit(EV_LEAVE); };
+    BOOL (^drop)(id, id<NSDraggingInfo>) = ^BOOL(id me, id<NSDraggingInfo> info) {
+        (void)me;
+        emit(EV_LEAVE);
+        NSArray<NSURL *> *files = dragged_files(info);
+        for (NSURL *u in files) {
+            const char *p = u.path.UTF8String;
+            emit(EV_FILE);
+            th_add_file((const uint8_t *)p, strlen(p));
+        }
+        return files.count > 0;
+    };
+    class_addMethod(c, @selector(draggingEntered:), imp_implementationWithBlock(enter), "Q@:@");
+    class_addMethod(c, @selector(draggingExited:), imp_implementationWithBlock(leave), "v@:@");
+    class_addMethod(c, @selector(performDragOperation:), imp_implementationWithBlock(drop), "B@:@");
+    w.delegate = nil; // AppKit reads what a delegate can do when it is set
+    w.delegate = d;
+    [w registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+}
+
 // Call once the window exists: the UI package makes the app a Dock app when it opens the first one.
 void th_menu_bar(void) {
     if (g_item) return;
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
     [NSApp activateIgnoringOtherApps:YES];
+    for (NSWindow *w in NSApp.windows) {
+        if ([w.title isEqualToString:@"tinyhex"]) accept_drops(w);
+    }
     g_menu = [Menu new];
     g_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     NSMenu *m = [NSMenu new];
@@ -428,6 +633,19 @@ void th_menu_bar(void) {
     // Closing the window only hides it, so logging out needs its own exit. History is on disk already.
     [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceWillPowerOffNotification object:nil queue:nil
                                                             usingBlock:^(NSNotification *n) { (void)n; _exit(0); }];
+}
+
+// Bottom center of the screen under the pointer, above the Dock, for an indicator `w` points wide.
+void th_hud_origin(float w, float *xy, size_t n) {
+    if (n < 2) return;
+    NSPoint p = NSEvent.mouseLocation;
+    NSScreen *at = NSScreen.mainScreen;
+    for (NSScreen *s in NSScreen.screens) {
+        if (NSMouseInRect(p, s.frame, NO)) at = s;
+    }
+    NSRect f = at.visibleFrame;
+    xy[0] = (float)(NSMidX(f) - w / 2);
+    xy[1] = (float)(NSMinY(f) + 24);
 }
 
 uint64_t th_resources(uint8_t *out, size_t cap) {
@@ -455,7 +673,8 @@ int32_t th_start(const uint8_t *asr, size_t asr_n, const uint8_t *vad, size_t va
     fcntl(g_pipe[0], F_SETFL, O_NONBLOCK);
     g_cond = [NSCondition new];
     g_jobs = [NSMutableArray array];
-    g_results = [NSMutableArray array];
+    g_files = [NSMutableArray array];
+    for (int i = 0; i < 2; i++) g_results[i] = [NSMutableArray array];
     g_audio = dispatch_queue_create("tinyhex.audio", DISPATCH_QUEUE_SERIAL);
     pthread_t t;
     if (pthread_create(&t, NULL, worker, (void *)CFBridgingRetain(@[text_of(asr, asr_n), text_of(vad, vad_n)])) != 0) return -1;

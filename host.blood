@@ -5,17 +5,23 @@ pub extern service Host {
     fn start(asr: [u8], vad: [u8], interactive: u64) -> i32 = "th_start"
     fn next() -> u64 = "th_next"
     fn wait() -> u64 = "th_wait"
-    fn result(lang: u64, mut out: [u8]) -> u64 = "th_result"
-    fn result_pop() -> u64 = "th_result_pop"
+    fn result(kind: u64, part: u64, mut out: [u8]) -> u64 = "th_result"
+    fn result_pop(kind: u64) -> u64 = "th_result_pop"
     fn error(mut out: [u8]) -> u64 = "th_error"
-    fn feed_file(path: [u8]) -> u64 = "th_feed_file"
+    fn add_file(path: [u8]) = "th_add_file"
+    fn progress() -> f32 = "th_progress"
     fn rec_start() = "th_rec_start"
     fn rec_stop() = "th_rec_stop"
     fn rec_cancel() = "th_rec_cancel"
+    fn level() -> f32 = "th_level"
+    fn hud_origin(w: f32, mut xy: [f32]) = "th_hud_origin"
     fn mic_status() -> u64 = "th_mic_status"
     fn trusted() -> u64 = "th_trusted"
     fn open_settings(mic: u64) = "th_open_settings"
-    fn set_key(code: u64) = "th_set_key"
+    fn set_key(key: u64) = "th_set_key"
+    fn capture(on: u64) = "th_capture"
+    fn captured() -> u64 = "th_captured"
+    fn key_name(key: u64, mut out: [u8]) -> u64 = "th_key_name"
     fn copy(text: [u8]) = "th_copy"
     fn paste(text: [u8]) -> u64 = "th_paste"
     fn status(mode: u64) = "th_status"
@@ -26,7 +32,7 @@ pub extern service Host {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Event { None, Down, Up, Cancel, Open, Quit, Ready, Failed, Result }
+pub enum Event { None, Down, Up, Cancel, Open, Quit, Ready, Failed, Result, Key, File, FileDone, Hover, Leave }
 
 pub fn Event.of(b: u64) -> Event {
     match b {
@@ -38,6 +44,11 @@ pub fn Event.of(b: u64) -> Event {
         114 => .Ready
         102 => .Failed
         116 => .Result
+        107 => .Key
+        112 => .File
+        120 => .FileDone
+        104 => .Hover
+        108 => .Leave
         _ => .None
     }
 }

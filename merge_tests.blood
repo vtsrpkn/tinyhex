@@ -36,6 +36,20 @@ test "host output is parsed line by line" {
     assert transcript("", line) == "Да, хорошо."
 }
 
+test "a file gets a paragraph after a sentence and a long pause" {
+    let ws: Vec<Word> = [w("Раз.", 0.0), w("Два.", 0.5), w("Three.", 5.0)]
+    assert join_paragraphs(ws) == "Раз. Два.\n\nThree."
+}
+
+test "history written before file support still loads" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/h")?
+        std.sys.write_text("/h/history.jsonl", "{\"at_ms\":5,\"text\":\"old\"}\n")?
+        let all = load_history("/h")
+        assert all.len() == 1 && all[0].text == "old" && all[0].source == ""
+    }
+}
+
 test "history survives a restart and a torn line" {
     provide { std.sys.MemFs } {
         append_history("/h", Entry { at_ms: 1, text: "раз \"два\"\n" })?

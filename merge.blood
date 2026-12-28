@@ -15,6 +15,7 @@ pub struct Word {
 priv const MAX_WORD_S: f64 = 0.8
 /// A shorter gap between Russian words is a pause, not an English phrase the Russian pass missed.
 priv const MIN_GAP_S: f64 = 0.8
+priv const PARAGRAPH_PAUSE_S: f64 = 1.5
 priv const FOREVER: f64 = 1.0e9
 
 @derive(Copy, Eq)
@@ -56,11 +57,13 @@ priv fn cyrillic_flags(ws: Vec<Word>) -> Vec<bool> {
 }
 
 priv fn push_between(mut out: Vec<Word>, en: Vec<Word>, ru: Vec<Word>, from: f64, to: f64) {
+    // Most calls are for the tiny gap between two Russian words; do not scan a long file for each.
+    let wide = to - from > MIN_GAP_S
     let e: Vec<Word> = []
     let r: Vec<Word> = []
-    for w in en { if inside(w, from, to) { e.push(w.clone()) } }
+    if wide { for w in en { if inside(w, from, to) { e.push(w.clone()) } } }
     for w in ru { if inside(w, from, to) { r.push(w.clone()) } }
-    let use_en = e.len() >= 3 && e.len() * 10 >= r.len() * 7 && to - from > MIN_GAP_S
+    let use_en = e.len() >= 3 && e.len() * 10 >= r.len() * 7
     if use_en { for w in e { out.push(w.clone()) } } else { for w in r { out.push(w.clone()) } }
 }
 
@@ -110,4 +113,23 @@ pub fn join_words(ws: Vec<Word>) -> str {
     if s.ends_with("...") { s[0..s.len() - 2].clone() } else { s }
 }
 
+/// Like `join_words`, with a new paragraph after a sentence followed by a long pause. For files.
+pub fn join_paragraphs(ws: Vec<Word>) -> str {
+    let out = ""
+    let from: u64 = 0
+    for i in 0..ws.len() {
+        let last = i + 1 == ws.len()
+        let t = ws[i].text
+        let ends = t.ends_with(".") || t.ends_with("?") || t.ends_with("!")
+        if last || (ends && ws[i + 1].start - ws[i].end > PARAGRAPH_PAUSE_S) {
+            if !out.is_empty() { out.push("\n\n") }
+            out.push(join_words(ws.slice(from, i + 1)))
+            from = i + 1
+        }
+    }
+    out
+}
+
 pub fn transcript(en: str, ru: str) -> str { join_words(merge(parse_words(en), parse_words(ru))) }
+
+pub fn file_transcript(en: str, ru: str) -> str { join_paragraphs(merge(parse_words(en), parse_words(ru))) }
