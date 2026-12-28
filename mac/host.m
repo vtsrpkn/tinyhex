@@ -472,7 +472,7 @@ uint64_t th_key_name(uint64_t key, uint8_t *out, size_t cap) {
                   @111: @"F12", @105: @"F13", @107: @"F14", @113: @"F15", @106: @"F16", @64: @"F17", @79: @"F18", @80: @"F19", @90: @"F20"};
     }
     uint64_t code = key & 0xFFFF;
-    NSString *name = key & MOUSE ? (code == 2 ? @"Middle mouse button" : [NSString stringWithFormat:@"Mouse %llu", code + 1]) : names[@(code)];
+    NSString *name = key & MOUSE ? (code == 2 ? @"Middle Mouse" : [NSString stringWithFormat:@"Mouse %llu", code + 1]) : names[@(code)];
     if (!name) {
         TISInputSourceRef src = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
         CFDataRef layout = src ? TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) : NULL;

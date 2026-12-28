@@ -132,16 +132,14 @@ priv fn draw_main(a: App, mut v: ui.View<Msg>) {
     let t = ui.Theme.dark()
     let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) })
     v.col("root", ui.Box { h: .Fill, gap: 14.0, style: root }) { mut v =>
-        v.row("head", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        v.row("head", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             let red = ui.Color.from_rgb(0xFF453A, 1.0)
             let title = v.style(ui.Style {
-                font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+                font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD)
                 color: .Some(if a.phase == .Recording { red } else { t.text })
             })
             v.text_box("title", headline(a), .Fill, .Hug, title)
             if a.capturing {
-                let small = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.muted) })
-                v.text("how", "Mouse button, modifier, F-key or combination", small)
                 ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { size: .Sm }, .Dark, Msg.Rebind)
             } else {
                 if a.phase != .Failed {
@@ -151,6 +149,10 @@ priv fn draw_main(a: App, mut v: ui.View<Msg>) {
                     ui.kit.button(mut v, "rebind", "Change key", ui.kit.ButtonStyle { size: .Sm }, .Dark, Msg.Rebind)
                 }
             }
+        }
+        if a.capturing {
+            let small = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+            v.text("how", "Mouse button, modifier, F-key or combination", small)
         }
         if !a.error.is_empty() { ui.kit.callout(mut v, "error", .Danger, "", a.error, .Dark) }
         if !a.trusted {
@@ -176,7 +178,7 @@ priv fn draw_main(a: App, mut v: ui.View<Msg>) {
 priv fn need(mut v: ui.View<Msg>, key: str, text: str, pane: u64) {
     v.row(key, ui.Box { gap: 10.0, align: .Center }) { mut v =>
         ui.kit.callout(mut v, "why", .Warn, "", text, .Dark)
-        ui.kit.button(mut v, "open", "Open Settings", ui.kit.ButtonStyle {}, .Dark, Msg.Settings(pane))
+        ui.kit.button(mut v, "open", "Open Settings", ui.kit.ButtonStyle { size: .Sm }, .Dark, Msg.Settings(pane))
     }
 }
 
@@ -189,6 +191,7 @@ priv fn rows(a: App, t: ui.Theme, mut v: ui.View<Msg>) {
         pad: ui.Insets.xy(12.0, 10.0)
     })
     let small = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+    let done = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_SEMIBOLD), color: .Some(t.text) })
     let body = v.style(ui.Style { font: ui.Font { line_height: 19.0, ..ui.Font.sized(14.0, ui.FACE_REGULAR) }, color: .Some(t.text) })
     let n = a.entries.len()
     let k: u64 = 0
@@ -196,7 +199,7 @@ priv fn rows(a: App, t: ui.Theme, mut v: ui.View<Msg>) {
         let i = n - 1 - k
         v.col_ix(i, ui.Box { gap: 4.0, style: row }) { mut v =>
             v.on_click(Msg.Copy(i))
-            v.text("when", if a.copied == .Some(i) { "Copied" } else { a.labels[i] }, small)
+            if a.copied == .Some(i) { v.text("when", "Copied", done) } else { v.text("when", a.labels[i], small) }
             let e = a.entries[i]
             v.text_box("text", preview(e.text), .Fill, .Hug, body)
         }
@@ -214,8 +217,8 @@ priv fn footer(a: App, t: ui.Theme, mut v: ui.View<Msg>) {
     let small = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(t.muted) })
     v.row("foot", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         let n = a.entries.len()
-        let note = if n > SHOWN { "Click to copy, drop a file to transcribe. Latest $SHOWN of $n." } else { "Click to copy, drop a file to transcribe." }
-        v.text_box("note", if a.confirm_clear { "Delete all $n?" } else { note }, .Fill, .Hug, small)
+        let note = if n > SHOWN { "Click an entry to copy it. Latest $SHOWN of $n." } else { "Click an entry to copy it." }
+        v.text_box("note", if a.confirm_clear { (if n == 1 { "Delete the only entry?" } else { "Delete all $n entries?" }) } else { note }, .Fill, .Hug, small)
         let sm = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
         if a.confirm_clear {
             ui.kit.button(mut v, "keep", "Keep", sm, .Dark, Msg.KeepHistory)
