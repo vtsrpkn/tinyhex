@@ -16,10 +16,12 @@ final class KeyboardViewController: UIInputViewController {
     private var repeatTimer: Timer?
 
     private let status = UILabel()
-    private let talk = UIButton(configuration: .filled())
-    private let cancelKey = UIButton(configuration: .gray())
+    private let talk = Key(primary: true)
+    private let cancelKey = UIButton(configuration: .plain())
+    private let progress = UILabel()
     private let level = LevelView()
-    private let globe = UIButton(configuration: .gray())
+    private let spinner = UIActivityIndicatorView(style: .large)
+    private let globe = Key()
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -160,125 +162,217 @@ final class KeyboardViewController: UIInputViewController {
     // MARK: Looks
 
     private func show() {
-        let busy = phase == .recording || phase == .starting
-        var c = talk.configuration ?? .filled()
-        c.baseBackgroundColor = phase == .recording ? .systemRed : .label
-        c.baseForegroundColor = phase == .recording ? .white : .systemBackground
-        c.showsActivityIndicator = phase == .working || phase == .starting
-        let icon = phase == .recording ? "stop.fill" : held != nil ? "text.insert" : "mic.fill"
-        c.image = UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 30, weight: .medium))
-        talk.configuration = c
-        talk.isEnabled = allowed && phase != .working && phase != .starting
-        talk.accessibilityLabel = phase == .recording ? "Stop" : held != nil ? "Insert last dictation" : "Dictate"
-        cancelKey.isHidden = !busy
-        level.isHidden = phase != .recording
-        status.isHidden = phase == .recording
-        status.text = switch phase {
-        case .starting: "Starting…"
-        case .working: "Transcribing…"
-        case .recording: ""
-        case .idle:
-            if !allowed { "Turn on Allow Full Access: Settings › General › Keyboard › Keyboards › tinyhex" }
-            else if held != nil { "Your last dictation is ready. Tap to insert it." }
-            else { note.isEmpty ? "Tap and speak" : note }
+        let hasText = held != nil
+        let reduceMotion = UIAccessibility.isReduceMotionEnabled
+        let recording = phase == .recording
+        let busy = phase == .starting || phase == .working
+        cancelKey.isHidden = !recording && phase != .starting
+        level.isHidden = !recording || reduceMotion
+        status.isHidden = phase != .idle
+        talk.isHidden = busy
+        progress.isHidden = !busy
+        if busy && !reduceMotion { spinner.startAnimating() } else { spinner.stopAnimating() }
+
+        if busy {
+            progress.text = phase == .starting ? "Starting…" : "Transcribing…"
+            announce(progress.text)
+            return
         }
+
+        let locked = !allowed && !recording
+        talk.isUserInteractionEnabled = allowed
+        talk.isAccessibilityElement = !locked
+        status.isAccessibilityElement = locked || (!hasText && !note.isEmpty)
+        if locked {
+            talk.fill = .clear
+            talk.tintColor = .label
+            talk.icon("lock", size: 32)
+            status.text = "Settings › General › Keyboard › Keyboards › tinyhex\nTurn on Allow Full Access."
+        } else if recording {
+            talk.fill = Key.record
+            talk.tintColor = .systemBackground
+            talk.icon("stop.fill", size: 32, label: "Stop and insert dictation")
+            announce("Recording")
+        } else {
+            talk.fill = .label
+            talk.tintColor = .systemBackground
+            talk.icon(hasText ? "text.insert" : "mic.fill", size: 32, label: hasText ? "Insert last dictation" : "Dictate")
+            status.text = hasText ? "Insert last dictation" : note.isEmpty ? "Tap to dictate" : note
+        }
+        if !recording && (status.isAccessibilityElement || hasText) { announce(status.text) }
     }
 
-    private func key(_ button: UIButton, _ symbol: String, _ label: String, _ action: Selector, on event: UIControl.Event = .touchUpInside) {
-        button.configuration?.image = UIImage(systemName: symbol)
-        button.configuration?.baseForegroundColor = .label
-        button.configuration?.cornerStyle = .large
-        button.accessibilityLabel = label
-        button.addTarget(self, action: action, for: event)
+    private func announce(_ text: String?) {
+        if visible && UIAccessibility.isVoiceOverRunning {
+            UIAccessibility.post(notification: .announcement, argument: text)
+        }
     }
 
     private func layout() {
-        status.font = .preferredFont(forTextStyle: .subheadline)
-        status.textColor = .secondaryLabel
+        status.font = .systemFont(ofSize: 15, weight: .medium)
+        status.textColor = .label
         status.textAlignment = .center
         status.numberOfLines = 2
+        status.adjustsFontSizeToFitWidth = true
+        status.minimumScaleFactor = 0.85
         status.accessibilityIdentifier = "status"
-        talk.configuration?.cornerStyle = .capsule
         talk.addTarget(self, action: #selector(tapTalk), for: .touchUpInside)
 
-        let spaceKey = UIButton(configuration: .gray()), enterKey = UIButton(configuration: .gray()), deleteKey = UIButton(configuration: .gray())
-        key(globe, "globe", "Next keyboard", #selector(handleInputModeList(from:with:)), on: .allTouchEvents)
-        key(spaceKey, "space", "Space", #selector(space))
-        key(enterKey, "return", "Return", #selector(enter))
-        key(deleteKey, "delete.left", "Delete", #selector(deleteDown), on: .touchDown)
-        deleteKey.addTarget(self, action: #selector(deleteUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
-        key(cancelKey, "xmark", "Cancel", #selector(cancel))
+        progress.font = .systemFont(ofSize: 17, weight: .medium)
+        spinner.color = .label
+        spinner.isAccessibilityElement = false
+        let activity = UIStackView(arrangedSubviews: [spinner, progress])
+        activity.axis = .vertical
+        activity.alignment = .center
+        activity.spacing = 12
+
+        cancelKey.configuration?.title = "Cancel"
+        cancelKey.configuration?.baseForegroundColor = .label
+        cancelKey.configuration?.background.backgroundColor = .secondarySystemFill
+        cancelKey.configuration?.background.backgroundInsets = .init(top: 5, leading: 0, bottom: 5, trailing: 0)
         cancelKey.configuration?.cornerStyle = .capsule
+        cancelKey.accessibilityLabel = "Cancel dictation"
+        cancelKey.addTarget(self, action: #selector(cancel), for: .touchUpInside)
+
+        let spaceKey = Key(), enterKey = Key(), deleteKey = Key()
+        globe.icon("globe", label: "Next keyboard")
+        globe.addTarget(self, action: #selector(handleInputModeList(from:with:)), for: .allTouchEvents)
+        spaceKey.icon("space", label: "Space")
+        spaceKey.addTarget(self, action: #selector(space), for: .touchUpInside)
+        enterKey.icon("return", label: "Return")
+        enterKey.addTarget(self, action: #selector(enter), for: .touchUpInside)
+        deleteKey.icon("delete.left", label: "Delete")
+        deleteKey.addTarget(self, action: #selector(deleteDown), for: .touchDown)
+        deleteKey.addTarget(self, action: #selector(deleteUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
 
         let row = UIStackView(arrangedSubviews: [globe, spaceKey, enterKey, deleteKey])
-        row.spacing = 6
-        for v in [status, level, talk, cancelKey, row] {
+        row.spacing = 7
+        globe.isHidden = true
+        for v in [level, talk, activity, status, cancelKey, row] {
             v.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(v)
         }
-        let height = view.heightAnchor.constraint(equalToConstant: 252)
+        let height = view.heightAnchor.constraint(equalToConstant: 214)
         height.priority = .init(999)
         let g = view.safeAreaLayoutGuide
+        let globeWidth = globe.widthAnchor.constraint(equalToConstant: 52)
+        globeWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
             height,
-            status.topAnchor.constraint(equalTo: g.topAnchor, constant: 12),
-            status.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 20),
-            status.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -20),
-            status.heightAnchor.constraint(equalToConstant: 40),
-            level.centerXAnchor.constraint(equalTo: g.centerXAnchor),
-            level.centerYAnchor.constraint(equalTo: status.centerYAnchor),
-            level.widthAnchor.constraint(equalToConstant: 220),
-            level.heightAnchor.constraint(equalToConstant: 32),
             talk.centerXAnchor.constraint(equalTo: g.centerXAnchor),
-            talk.topAnchor.constraint(equalTo: status.bottomAnchor, constant: 12),
-            talk.widthAnchor.constraint(equalToConstant: 168),
-            talk.bottomAnchor.constraint(equalTo: row.topAnchor, constant: -16),
-            cancelKey.leadingAnchor.constraint(equalTo: talk.trailingAnchor, constant: 20),
-            cancelKey.centerYAnchor.constraint(equalTo: talk.centerYAnchor),
-            cancelKey.widthAnchor.constraint(equalToConstant: 48),
-            cancelKey.heightAnchor.constraint(equalToConstant: 48),
-            row.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 6),
-            row.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -6),
-            row.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -6),
-            row.heightAnchor.constraint(equalToConstant: 46),
-            globe.widthAnchor.constraint(equalToConstant: 52),
-            enterKey.widthAnchor.constraint(equalToConstant: 72),
-            deleteKey.widthAnchor.constraint(equalToConstant: 72),
+            talk.topAnchor.constraint(equalTo: g.topAnchor, constant: 16),
+            talk.widthAnchor.constraint(equalToConstant: 88),
+            talk.heightAnchor.constraint(equalToConstant: 88),
+            activity.centerXAnchor.constraint(equalTo: talk.centerXAnchor),
+            activity.centerYAnchor.constraint(equalTo: talk.centerYAnchor),
+            level.centerXAnchor.constraint(equalTo: talk.centerXAnchor),
+            level.centerYAnchor.constraint(equalTo: talk.centerYAnchor),
+            level.widthAnchor.constraint(equalToConstant: 328),
+            level.heightAnchor.constraint(equalToConstant: 60),
+            status.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 12),
+            status.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -12),
+            status.topAnchor.constraint(equalTo: talk.bottomAnchor, constant: 7),
+            status.heightAnchor.constraint(equalToConstant: 44),
+            cancelKey.centerXAnchor.constraint(equalTo: status.centerXAnchor),
+            cancelKey.centerYAnchor.constraint(equalTo: status.centerYAnchor),
+            cancelKey.widthAnchor.constraint(equalToConstant: 100),
+            cancelKey.heightAnchor.constraint(equalToConstant: 44),
+            row.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 7),
+            row.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -7),
+            row.bottomAnchor.constraint(equalTo: g.bottomAnchor, constant: -4),
+            row.heightAnchor.constraint(equalToConstant: 44),
+            globeWidth,
+            enterKey.widthAnchor.constraint(equalTo: row.widthAnchor, multiplier: 0.22),
+            deleteKey.widthAnchor.constraint(equalTo: enterKey.widthAnchor),
         ])
     }
 }
 
-/// The last two seconds of loudness as bars.
+private final class Key: UIButton {
+    static let record = UIColor { traits in
+        if traits.userInterfaceStyle == .dark { return UIColor(red: 1, green: 0.38, blue: 0.36, alpha: 1) }
+        return UIColor(red: traits.accessibilityContrast == .high ? 0.70 : 0.81, green: 0.09, blue: 0.14, alpha: 1)
+    }
+
+    // The extension inherits the host field's keyboardAppearance, including live changes.
+    var fill: UIColor = UIColor { traits in
+        traits.userInterfaceStyle == .dark ? UIColor(white: 0.267, alpha: 1) : .white
+    } { didSet { backgroundColor = fill } }
+    private static let pressed = UIColor { traits in
+        UIColor(white: traits.userInterfaceStyle == .dark ? 0.42 : 0.74, alpha: 1)
+    }
+    private let primary: Bool
+
+    init(primary: Bool = false) {
+        self.primary = primary
+        super.init(frame: .zero)
+        backgroundColor = fill
+        tintColor = .label
+        layer.cornerRadius = primary ? 44 : 8
+        layer.cornerCurve = primary ? .circular : .continuous
+        if !primary { accessibilityTraits.insert(.keyboardKey) }
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.borderWidth = !primary && traitCollection.accessibilityContrast == .high ? 1 : 0
+        layer.borderColor = UIColor.label.cgColor
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            if primary { alpha = isHighlighted ? 0.8 : 1 }
+            else { backgroundColor = isHighlighted ? Self.pressed : fill }
+        }
+    }
+
+    func icon(_ name: String, size: CGFloat = 19, label: String? = nil) {
+        let config = UIImage.SymbolConfiguration(pointSize: size, weight: .medium)
+        let image = UIImage(systemName: name, withConfiguration: config)
+        setImage(image, for: .normal)
+        setImage(image, for: .highlighted)
+        accessibilityLabel = label
+    }
+}
+
+/// Show the most recent samples nearest the button, mirrored around it.
 private final class LevelView: UIView {
-    private var bars = [CGFloat](repeating: 0, count: 32)
+    private var levels = [Int](repeating: 0, count: 17)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isOpaque = false
-        isAccessibilityElement = false
+        isUserInteractionEnabled = false
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     func add(_ rms: Float) {
-        // -55 dB is a quiet room, -15 dB is loud speech.
+        guard !isHidden else { return }
         let db = 20 * log10(max(rms, 1e-5))
-        bars.removeFirst()
-        bars.append(CGFloat(min(max((db + 55) / 40, 0), 1)))
+        levels.removeLast()
+        levels.insert(Int(min(max((db + 50) / 11, 0), 4).rounded()), at: 0)
         setNeedsDisplay()
     }
 
     func clear() {
-        bars = .init(repeating: 0, count: bars.count)
+        levels = .init(repeating: 0, count: levels.count)
         setNeedsDisplay()
     }
 
     override func draw(_ rect: CGRect) {
-        UIColor.systemRed.setFill()
-        let step = bounds.width / CGFloat(bars.count)
-        for (i, v) in bars.enumerated() {
-            let h = max(3, v * bounds.height)
-            UIBezierPath(roundedRect: CGRect(x: CGFloat(i) * step, y: (bounds.height - h) / 2, width: step - 3, height: h), cornerRadius: 1.5).fill()
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+        UIColor.label.withAlphaComponent(traitCollection.accessibilityContrast == .high ? 1 : 0.72).setFill()
+        for (i, level) in levels.enumerated() {
+            let offset = CGFloat(64 + 6 * i)
+            for x in [bounds.midX - offset, bounds.midX + offset] {
+                for row in -level...level {
+                    let y = bounds.midY + CGFloat(row * 6)
+                    context.fillEllipse(in: CGRect(x: x - 1.5, y: y - 1.5, width: 3, height: 3))
+                }
+            }
         }
     }
 }

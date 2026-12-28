@@ -13,30 +13,61 @@ struct SetupView: View {
     @FocusState private var trying: Bool
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scene
+    @Environment(\.colorScheme) private var scheme
+
+    private var accent: Color {
+        scheme == .dark ? Color(red: 0.4, green: 0.75, blue: 1) : Color(red: 0, green: 0.33, blue: 0.74)
+    }
+    private var prompt: Text {
+        Text(trying ? "" : "Tap here to start").foregroundColor(.primary.opacity(0.68))
+    }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section("1. Microphone") {
+                Section {
                     switch mic {
-                    case .granted: Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                    case .denied: Button("Allow it in Settings", action: settings)
-                    default: Button("Allow the microphone") { Task { _ = await AVAudioApplication.requestRecordPermission(); refresh() } }
+                    case .granted:
+                        Label("Microphone allowed", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.primary)
+                            .imageScale(.large)
+                    case .denied:
+                        Button("Allow microphone in Settings", systemImage: "1.circle.fill", action: settings)
+                    default:
+                        Button("Allow microphone", systemImage: "1.circle.fill") {
+                            Task { _ = await AVAudioApplication.requestRecordPermission(); refresh() }
+                        }
                     }
-                }
-                Section {
-                    Button("Open Settings", action: settings)
-                } header: {
-                    Text("2. Keyboard")
+                    Button(action: settings) {
+                        HStack {
+                            Label("Set up keyboard", systemImage: mic == .granted ? "2.circle.fill" : "2.circle")
+                            Spacer()
+                            Image(systemName: "arrow.up.right").font(.subheadline)
+                        }
+                    }
+                    .tint(mic == .granted ? accent : Color(uiColor: .label))
+                    .accessibilityHint("Opens Settings")
                 } footer: {
-                    Text("Tap Keyboards, turn on tinyhex, then Allow Full Access. iOS does not let a keyboard record without it. tinyhex never goes online: speech is recognized on this iPhone.")
+                    Text("Tap Keyboards in Settings. Turn on tinyhex, then Allow Full Access for the microphone. Audio stays on this iPhone.")
+                        .foregroundStyle(Color(uiColor: .label))
                 }
                 Section {
-                    TextField("Hold the globe key and choose tinyhex", text: $text, axis: .vertical).lineLimit(4...10).focused($trying)
+                    TextField("Try dictation", text: $text, prompt: prompt, axis: .vertical)
+                        .lineLimit(4, reservesSpace: true)
+                        .focused($trying)
+                        .accessibilityLabel("Try dictation")
                 } header: {
-                    Text("3. Try it")
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Try dictation").font(.title3.bold())
+                        Text("Hold the \(Image(systemName: "globe")) key and choose tinyhex.")
+                            .font(.subheadline)
+                            .accessibilityLabel("Hold the globe key and choose tinyhex.")
+                    }
+                    .foregroundStyle(.primary)
+                    .padding(.bottom, 4)
                 }
             }
+            .tint(accent)
             .navigationTitle("tinyhex")
         }
         .onChange(of: scene) { refresh() }
