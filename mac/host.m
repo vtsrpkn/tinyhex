@@ -536,40 +536,10 @@ void th_copy(const uint8_t *s, size_t n) {
     [pb setString:text_of(s, n) forType:NSPasteboardTypeString];
 }
 
-static NSArray<NSPasteboardItem *> *saved_items(NSPasteboard *pb) {
-    NSMutableArray *out = [NSMutableArray array];
-    NSUInteger total = 0;
-    for (NSPasteboardItem *it in pb.pasteboardItems) {
-        NSPasteboardItem *copy = [NSPasteboardItem new];
-        for (NSPasteboardType t in it.types) {
-            if ([t containsString:@"promise"]) return nil;
-            NSData *d = [it dataForType:t];
-            total += d.length;
-            if (total > 16u << 20) return nil;
-            if (d) [copy setData:d forType:t];
-        }
-        [out addObject:copy];
-    }
-    return out;
-}
-
-// Pastes into the focused app and then puts the old clipboard back. Without Accessibility the text stays on the clipboard.
+// Keep the dictation available for a manual Cmd+V even if the focused app ignores the paste.
 uint64_t th_paste(const uint8_t *s, size_t n) {
-    if (!AXIsProcessTrusted()) {
-        th_copy(s, n);
-        return 0;
-    }
-    // A second paste within the delay must restore the user's clipboard, not our previous text.
-    static NSArray<NSPasteboardItem *> *saved;
-    static NSInteger ours = -1;
-    NSPasteboard *pb = NSPasteboard.generalPasteboard;
-    if (pb.changeCount != ours) saved = saved_items(pb);
-    [pb clearContents];
-    NSPasteboardItem *item = [NSPasteboardItem new];
-    [item setString:text_of(s, n) forType:NSPasteboardTypeString];
-    [item setString:@"" forType:@"org.nspasteboard.TransientType"];
-    [pb writeObjects:@[item]];
-    NSInteger mine = ours = pb.changeCount;
+    th_copy(s, n);
+    if (!AXIsProcessTrusted()) return 0;
     CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStatePrivate);
     for (int down = 1; down >= 0; down--) {
         CGEventRef e = CGEventCreateKeyboardEvent(src, 9, down);
@@ -579,15 +549,6 @@ uint64_t th_paste(const uint8_t *s, size_t n) {
         CFRelease(e);
     }
     CFRelease(src);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 700 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
-        if (pb.changeCount != mine) return;
-        ours = -1;
-        if (saved.count) {
-            [pb clearContents];
-            [pb writeObjects:saved];
-        }
-        saved = nil;
-    });
     return 1;
 }
 
