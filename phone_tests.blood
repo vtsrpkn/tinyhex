@@ -13,6 +13,23 @@ priv fn speech(seconds: f64, pauses: Vec<(f64, f64)>) -> Vec<f32> {
     out
 }
 
+test "the keyboard scope reacts to speech, then narrows for transcription" {
+    let id = thx_scope_new()
+    defer thx_scope_drop(id)
+    let frame = Vec.filled<f32>(4 + 43 * 9 * 3 * 7, 0.0)
+    let size = frame.len()
+    assert thx_scope_frame(id, 0.016, 0.0, 0, mut frame.items.slice_mut(0, 4)) == 0
+    let quiet: u64 = 0
+    for _ in 0..60 { quiet = thx_scope_frame(id, 0.025, 0.0, 0, mut frame.items.slice_mut(0, size)) }
+    assert quiet > 4 && (quiet - 4) % 7 == 0
+    assert frame[0] > 111.0
+    let speaking: u64 = 0
+    for _ in 0..12 { speaking = thx_scope_frame(id, 0.025, 0.18, 0, mut frame.items.slice_mut(0, size)) }
+    assert speaking > quiet && speaking <= size
+    for _ in 0..24 { let _ = thx_scope_frame(id, 0.025, 0.0, 1, mut frame.items.slice_mut(0, size)) }
+    assert frame[0] > 75.0 && frame[0] < 77.0
+}
+
 test "a short recording is not cut" {
     assert cut_at(speech(11.9, [(7.0, 8.0)]).view_of()) == 0
 }

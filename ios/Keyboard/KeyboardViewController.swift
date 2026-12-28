@@ -20,13 +20,18 @@ final class KeyboardViewController: UIInputViewController {
     private let talk = Key(primary: true)
     private let cancelKey = UIButton(configuration: .plain())
     private let progress = UILabel()
-    private let level = LevelView()
+    private let level = ScopeView()
+    private let clock = UILabel()
+    private var talkWidth: NSLayoutConstraint!
+    private var talkTop: NSLayoutConstraint!
     private let spinner = UIActivityIndicatorView(style: .large)
     private let globe = Key()
 
     override func viewDidLoad() {
         super.viewDidLoad()
         layout()
+        NotificationCenter.default.addObserver(self, selector: #selector(motionChanged),
+            name: UIAccessibility.reduceMotionStatusDidChangeNotification, object: nil)
         mic.onStarted = { [weak self] in
             guard let self, phase == .starting else { return }
             phase = .recording
@@ -34,7 +39,13 @@ final class KeyboardViewController: UIInputViewController {
         }
         mic.onAudio = { [weak self] data, rms in
             Self.dictation.push(data)
-            self?.level.add(rms)
+            guard let self, phase == .recording else { return }
+            if let time = level.add(rms, count: data.count / 2) { clock.text = time }
+        }
+        mic.onStalled = { [weak self] in
+            guard let self, phase == .recording else { return }
+            level.stall()
+            clock.text = "Waiting for audio…"
         }
         mic.onFailed = { [weak self] reason in
             guard let self else { return }
@@ -66,6 +77,7 @@ final class KeyboardViewController: UIInputViewController {
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
         visible = false
+        level.stop()
         startedOnTouch = false
         repeatTimer?.invalidate()
         if phase == .recording {
@@ -133,7 +145,8 @@ final class KeyboardViewController: UIInputViewController {
 
     private func begin() {
         note = ""
-        level.clear()
+        level.reset()
+        clock.text = "Recording  ·  0:00"
         // The model loads on the decoder queue. Incoming audio waits there, not at the microphone.
         Self.dictation.begin { [weak self] failure in
             switch failure {
@@ -196,27 +209,43 @@ final class KeyboardViewController: UIInputViewController {
 
     // MARK: Looks
 
+    @objc private func motionChanged() { show() }
+    @objc private func highlightScope() { if phase == .recording { level.alpha = 0.8 } }
+    @objc private func unhighlightScope() { level.alpha = 1 }
+
     private func show() {
         let hasText = held != nil
-        let reduceMotion = UIAccessibility.isReduceMotionEnabled
         let recording = phase == .recording
-        let busy = phase == .starting || phase == .working
+        let working = phase == .working
+        let motion = !UIAccessibility.isReduceMotionEnabled
+        let animated = visible && (recording || working) && motion && level.animate(working: working)
+        if !animated { level.stop() }
+        level.isHidden = !animated
+        clock.isHidden = !recording
         cancelKey.isHidden = !recording && phase != .starting
-        level.isHidden = !recording || reduceMotion
-        status.isHidden = phase != .idle
-        // Hiding the button on touch-down would cancel the touch before the finger lifts.
-        talk.isHidden = phase == .working
-        if phase == .starting {
+        status.isHidden = phase != .idle && !(working && animated)
+        talkWidth.constant = animated && recording ? 282 : 88
+        talkTop.constant = recording ? 29 : 16
+        // Keep tracking the finger that started the recording even while the key changes shape.
+        talk.isHidden = working
+        if phase == .starting || (recording && animated) {
             talk.fill = .clear
             talk.tintColor = .clear
-            talk.isAccessibilityElement = false
+            talk.isAccessibilityElement = recording
         }
-        progress.isHidden = !busy
-        if busy && !reduceMotion { spinner.startAnimating() } else { spinner.stopAnimating() }
+        let busy = phase == .starting || working
+        progress.isHidden = !busy || animated
+        if busy && motion && !animated { spinner.startAnimating() } else { spinner.stopAnimating() }
 
         if busy {
-            progress.text = phase == .starting ? "Starting…" : "Transcribing…"
-            announce(progress.text)
+            let message = phase == .starting ? "Starting…" : "Transcribing…"
+            if animated {
+                status.text = message
+                status.isAccessibilityElement = true
+            } else {
+                progress.text = message
+            }
+            announce(message)
             return
         }
 
@@ -230,8 +259,10 @@ final class KeyboardViewController: UIInputViewController {
             talk.icon("lock", size: 32)
             status.text = "Settings › General › Keyboard › Keyboards › tinyhex\nTurn on Allow Full Access."
         } else if recording {
-            talk.fill = Key.record
-            talk.tintColor = .systemBackground
+            if !animated {
+                talk.fill = Key.record
+                talk.tintColor = .systemBackground
+            }
             talk.icon("stop.fill", size: 32, label: "Stop and insert dictation")
             announce("Recording")
         } else {
@@ -250,6 +281,9 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func layout() {
+        clock.font = .monospacedDigitSystemFont(ofSize: 15, weight: .semibold)
+        clock.textColor = .label
+        clock.textAlignment = .center
         status.font = .systemFont(ofSize: 15, weight: .medium)
         status.textColor = .label
         status.textAlignment = .center
@@ -258,6 +292,8 @@ final class KeyboardViewController: UIInputViewController {
         status.minimumScaleFactor = 0.85
         status.accessibilityIdentifier = "status"
         talk.addTarget(self, action: #selector(touchTalk), for: .touchDown)
+        talk.addTarget(self, action: #selector(highlightScope), for: [.touchDown, .touchDragEnter])
+        talk.addTarget(self, action: #selector(unhighlightScope), for: [.touchUpInside, .touchDragExit, .touchCancel, .touchUpOutside])
         talk.addTarget(self, action: #selector(tapTalk), for: .touchUpInside)
         talk.addTarget(self, action: #selector(abortTouch), for: [.touchCancel, .touchUpOutside])
 
@@ -292,7 +328,7 @@ final class KeyboardViewController: UIInputViewController {
         let row = UIStackView(arrangedSubviews: [globe, spaceKey, enterKey, deleteKey])
         row.spacing = 7
         globe.isHidden = true
-        for v in [level, talk, activity, status, cancelKey, row] {
+        for v in [clock, level, talk, activity, status, cancelKey, row] {
             v.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(v)
         }
@@ -301,21 +337,24 @@ final class KeyboardViewController: UIInputViewController {
         let g = view.safeAreaLayoutGuide
         let globeWidth = globe.widthAnchor.constraint(equalToConstant: 52)
         globeWidth.priority = .defaultHigh
+        talkWidth = talk.widthAnchor.constraint(equalToConstant: 88)
+        talkTop = talk.topAnchor.constraint(equalTo: g.topAnchor, constant: 16)
         NSLayoutConstraint.activate([
             height,
             talk.centerXAnchor.constraint(equalTo: g.centerXAnchor),
-            talk.topAnchor.constraint(equalTo: g.topAnchor, constant: 16),
-            talk.widthAnchor.constraint(equalToConstant: 88),
+            talkTop, talkWidth,
+            clock.centerXAnchor.constraint(equalTo: g.centerXAnchor),
+            clock.topAnchor.constraint(equalTo: g.topAnchor, constant: 10),
             talk.heightAnchor.constraint(equalToConstant: 88),
             activity.centerXAnchor.constraint(equalTo: talk.centerXAnchor),
             activity.centerYAnchor.constraint(equalTo: talk.centerYAnchor),
             level.centerXAnchor.constraint(equalTo: talk.centerXAnchor),
             level.centerYAnchor.constraint(equalTo: talk.centerYAnchor),
-            level.widthAnchor.constraint(equalToConstant: 328),
-            level.heightAnchor.constraint(equalToConstant: 60),
+            level.widthAnchor.constraint(equalToConstant: 290),
+            level.heightAnchor.constraint(equalToConstant: 74),
             status.leadingAnchor.constraint(equalTo: g.leadingAnchor, constant: 12),
             status.trailingAnchor.constraint(equalTo: g.trailingAnchor, constant: -12),
-            status.topAnchor.constraint(equalTo: talk.bottomAnchor, constant: 7),
+            status.topAnchor.constraint(equalTo: g.topAnchor, constant: 111),
             status.heightAnchor.constraint(equalToConstant: 44),
             cancelKey.centerXAnchor.constraint(equalTo: status.centerXAnchor),
             cancelKey.centerYAnchor.constraint(equalTo: status.centerYAnchor),
@@ -378,45 +417,5 @@ private final class Key: UIButton {
         setImage(image, for: .normal)
         setImage(image, for: .highlighted)
         accessibilityLabel = label
-    }
-}
-
-/// Show the most recent samples nearest the button, mirrored around it.
-private final class LevelView: UIView {
-    private var levels = [Int](repeating: 0, count: 17)
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        isOpaque = false
-        isUserInteractionEnabled = false
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-
-    func add(_ rms: Float) {
-        guard !isHidden else { return }
-        let db = 20 * log10(max(rms, 1e-5))
-        levels.removeLast()
-        levels.insert(Int(min(max((db + 50) / 11, 0), 4).rounded()), at: 0)
-        setNeedsDisplay()
-    }
-
-    func clear() {
-        levels = .init(repeating: 0, count: levels.count)
-        setNeedsDisplay()
-    }
-
-    override func draw(_ rect: CGRect) {
-        guard let context = UIGraphicsGetCurrentContext() else { return }
-        UIColor.label.withAlphaComponent(traitCollection.accessibilityContrast == .high ? 1 : 0.72).setFill()
-        for (i, level) in levels.enumerated() {
-            let offset = CGFloat(64 + 6 * i)
-            for x in [bounds.midX - offset, bounds.midX + offset] {
-                for row in -level...level {
-                    let y = bounds.midY + CGFloat(row * 6)
-                    context.fillEllipse(in: CGRect(x: x - 1.5, y: y - 1.5, width: 3, height: 3))
-                }
-            }
-        }
     }
 }

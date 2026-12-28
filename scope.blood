@@ -684,6 +684,11 @@ pub fn DotScope.draw<Msg>(sc: DotScope, mut v: ui.View<Msg>, w: f32, h: f32) {
         border_w: 0.75 + 0.42 * pose.rim_flash
         border_color: rim.with_alpha((rim.a + 0.34 * pose.rim_flash) * pose.op)
     })
+    sc.paint_dots(pose, cx, cy) { dot => let _ = v.paint_rect(dot) }
+}
+
+/// The keyboard and the Mac HUD share the beam, phosphor, colours and glow.
+priv fn DotScope.paint_dots(sc: DotScope, pose: HudPose, cx: f32, cy: f32, emit: |ui.PaintRect| -> ()) {
     let base = mix(ui.Color.srgb(219, 212, 196, 1.0), ui.Color.srgb(178, 199, 230, 1.0), sc.cool)
     let core = mix(ui.Color.srgb(250, 245, 235, 1.0), ui.Color.srgb(235, 242, 255, 1.0), sc.cool)
     let presence = 0.5 + 0.5 * f32_max(sc.live, sc.cool)
@@ -710,9 +715,44 @@ pub fn DotScope.draw<Msg>(sc: DotScope, mut v: ui.View<Msg>, w: f32, h: f32) {
         let halo = 0.11 * power * power * d.mask * pose.op
         if power > 0.36 && halo > 0.012 {
             // Two discs stand in for Hex's Gaussian glow.
-            let _ = v.paint_rect(disc(x, y, r * 2.1, c, halo * 0.35))
-            let _ = v.paint_rect(disc(x, y, r * 1.5, c, halo * 0.6))
+            emit(disc(x, y, r * 2.1, c, halo * 0.35))
+            emit(disc(x, y, r * 1.5, c, halo * 0.6))
         }
-        let _ = v.paint_rect(disc(x, y, r, c, alpha))
+        emit(disc(x, y, r, c, alpha))
     }
+}
+
+/// UIKit owns one scope on the main thread for the recording and its transcription.
+@export("thx_scope_new")
+pub fn thx_scope_new() -> u64 { std.hot.box_new<DotScope>(DotScope.new()) }
+
+@export("thx_scope_drop")
+pub fn thx_scope_drop(id: u64) { std.hot.box_drop<DotScope>(id) }
+
+/// Four floats for the pill (width, height, opacity, flash), then up to three discs per dot.
+/// Each disc is its top left relative to the centre, diameter and sRGB RGBA, all in 0..1 for colour.
+@export("thx_scope_frame")
+pub fn thx_scope_frame(id: u64, dt: f32, rms: f32, working: u64, mut out: [f32]) -> u64 {
+    if out.len() < 4 + COLS * ROWS * 3 * 7 { return 0 }
+    let sc = std.hot.box_take<DotScope>(id)
+    defer std.hot.box_put<DotScope>(id, move sc)
+    let _ = sc.step_rms(dt, if working == 1 { .Processing } else { .Listening }, rms)
+    sc.warm_lattice()
+    let pose = sc.pose()
+    out[0] = sc.width_pt * pose.sx
+    out[1] = PILL_H * pose.sy
+    out[2] = pose.op
+    out[3] = pose.rim_flash
+    let i: u64 = 4
+    sc.paint_dots(pose, 0.0, 0.0) { d =>
+        out[i] = d.at.x
+        out[i + 1] = d.at.y
+        out[i + 2] = d.at.w
+        out[i + 3] = ui.linear_to_srgb_u8(d.fill.r).to_f32() / 255.0
+        out[i + 4] = ui.linear_to_srgb_u8(d.fill.g).to_f32() / 255.0
+        out[i + 5] = ui.linear_to_srgb_u8(d.fill.b).to_f32() / 255.0
+        out[i + 6] = d.fill.a
+        i += 7
+    }
+    i
 }

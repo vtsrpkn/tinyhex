@@ -9,6 +9,7 @@ import os
 final class Microphone: NSObject {
     var onStarted: (() -> Void)?
     var onAudio: ((Data, Float) -> Void)?
+    var onStalled: (() -> Void)?
     /// Recording ended by itself: another app took the microphone, or it could not start.
     var onFailed: ((String) -> Void)?
 
@@ -18,6 +19,7 @@ final class Microphone: NSObject {
     private var running = false
     private var generation = 0
     private var requestedAt = 0.0
+    private var lastBufferAt = 0.0
     private var awaitingAudio = false
     private let log = Logger(subsystem: "tinyhex", category: "capture")
     private var heartbeat: Timer?
@@ -85,7 +87,11 @@ final class Microphone: NSObject {
 
     private func capture() {
         heartbeat = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { _ = self?.web.evaluateJavaScript("beat = performance.now(); 0") }
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.web.evaluateJavaScript("beat = performance.now(); 0")
+                if !self.awaitingAudio && CACurrentMediaTime() - self.lastBufferAt > 0.75 { self.onStalled?() }
+            }
         }
         let id = generation
         web.evaluateJavaScript("start(\(id)); 0") { [weak self] _, error in
@@ -122,6 +128,7 @@ final class Microphone: NSObject {
     }
 
     private func deliver(_ data: Data, _ rms: Float) {
+        lastBufferAt = CACurrentMediaTime()
         if awaitingAudio {
             awaitingAudio = false
             let elapsed = Int((CACurrentMediaTime() - requestedAt) * 1000)
@@ -212,11 +219,12 @@ final class Microphone: NSObject {
               sum = 0; count = 0;
             }
           }
-          if (n > 0 && !over) post({ id, type: 'audio', data: encode(output.subarray(0, n)), rms: Math.sqrt(energy / input.length) });
+          if (n > 0 && !over && !track.muted) post({ id, type: 'audio', data: encode(output.subarray(0, n)), rms: Math.sqrt(energy / input.length) });
         };
         await opening;
         if (over) return;
-        stream.getAudioTracks()[0].onended = () => fail('the microphone was taken away');
+        const track = stream.getAudioTracks()[0];
+        track.onended = () => fail('the microphone was taken away');
         source = context.createMediaStreamSource(stream);
         source.connect(node);
         node.connect(context.destination);
