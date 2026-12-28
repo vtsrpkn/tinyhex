@@ -11,3 +11,6 @@ build/
 models/
 vendor/
 .blood/
+ios/tinyhex.xcodeproj/
+ios/*/Info.plist
+ios/App/Assets.xcassets/

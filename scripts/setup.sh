@@ -2,7 +2,7 @@
 # Builds the pinned TinyASR library and downloads the English-Russian-Ukrainian model and Silero VAD.
 set -eu
 cd "$(dirname "$0")/.."
-REV=39021c5372df3d311c9968583c60331e03ab097b
+. scripts/tinyasr.sh
 MODELS=https://huggingface.co/TelegramMessenger/TinyASR/resolve/main/models
 mkdir -p vendor/lib vendor/include models
 
@@ -18,10 +18,7 @@ fetch silero_vad.onnx 4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e
 if [ ! -f vendor/lib/libtinyasr.a ]; then
     src=$(mktemp -d)
     trap 'rm -rf "$src"' EXIT
-    # Without --filter the clone also downloads over a gigabyte of models.
-    git clone --filter=blob:none --no-checkout https://github.com/dkaraush/tinyasr "$src"
-    git -C "$src" sparse-checkout set --no-cone '/*' '!/models/' '!/web/' '!/benchmark*'
-    git -C "$src" checkout "$REV"
+    tinyasr_source "$src"
     MACOSX_DEPLOYMENT_TARGET=15.0 cargo build --release --features c-api --manifest-path "$src/Cargo.toml"
     cp "$src/target/release/libtinyasr.a" vendor/lib/
     cp "$src/include/tinyasr.h" vendor/include/

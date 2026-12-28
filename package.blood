@@ -10,7 +10,7 @@ Package {
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
     ]
     ffi: Ffi {
-        symbols: ["th_*"]
+        symbols: ["th_*", "thx_*"]
         macos: Link {
             c_sources: ["mac/host.m"]
             include_dirs: ["vendor/include"]

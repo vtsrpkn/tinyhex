@@ -1,0 +1,100 @@
+/// What the iPhone keyboard needs from Blood. A keyboard gets little memory and TinyASR keeps every piece it decodes
+/// in memory at once, so a long dictation is cut at pauses and decoded piece by piece while the user speaks.
+namespace tinyhex
+
+priv const RATE: u64 = 16000
+/// 20 ms: the step in which loudness is measured.
+priv const STEP: u64 = 320
+priv const MIN_PIECE: u64 = 6 * RATE
+priv const MAX_PIECE: u64 = 12 * RATE
+/// Quieter than this is always a pause, however quiet the speaker is.
+priv const SILENCE: f32 = 0.004
+
+/// Where to end the first piece of `pcm` (16 kHz), in samples: the middle of the longest pause between 6 and 12
+/// seconds, or the quietest moment if there is no pause. 0: too short to cut yet.
+pub fn cut_at(pcm: [f32]) -> u64 {
+    if pcm.len() < MAX_PIECE { return 0 }
+    let total: f32 = 0.0
+    let power: Vec<f32> = []
+    let at: u64 = 0
+    while at + STEP <= MAX_PIECE {
+        let sum: f32 = 0.0
+        for i in at..at + STEP { sum += pcm[i] * pcm[i] }
+        let p = sum / STEP.to_f32()
+        power.push(p)
+        total += p
+        at += STEP
+    }
+    // A pause is a tenth of the usual loudness; power is loudness squared.
+    let relative = total / power.len().to_f32() * 0.01
+    let quiet = if relative > SILENCE * SILENCE { relative } else { SILENCE * SILENCE }
+    let first = MIN_PIECE / STEP
+    let best_len: u64 = 0
+    let best_mid = first
+    let calm = first
+    let run: u64 = 0
+    for k in first..power.len() {
+        if power[k] < power[calm] { calm = k }
+        run = if power[k] <= quiet { run + 1 } else { 0 }
+        if run > best_len {
+            best_len = run
+            best_mid = k + 1 - run / 2
+        }
+    }
+    // Under 100 ms it is a gap inside a word.
+    if best_len >= 5 { best_mid * STEP } else { calm * STEP + STEP / 2 }
+}
+
+/// Lowercases the first letter, unless the word is in capitals ("I", "GPT").
+priv fn lower_first(s: str) -> str {
+    let cs: Vec<std.text.Char> = []
+    for c in s.chars() {
+        cs.push(c)
+        if cs.len() == 2 { break }
+    }
+    if cs.len() < 2 { return s.clone() }
+    let first = cs[0]
+    let next_is_lower = (cs[1] >= 97 && cs[1] <= 122) || (cs[1] >= 0x0430 && cs[1] <= 0x045F)
+    let capital = (first >= 65 && first <= 90) || (first >= 0x0410 && first <= 0x042F)
+    if !next_is_lower || !(capital || first == 0x0401) { return s.clone() }
+    let out = std.text.from_scalar(if capital { first + 32 } else { 0x0451 })
+    let from: u64 = if first < 128 { 1 } else { 2 }
+    out.push(s[from..s.len()])
+    out
+}
+
+/// Adds the next decoded piece to `text`. The model ends a piece with "..." when the speaker goes on after the pause:
+/// the sentence then continues in the next piece. After the last piece the dots become a full stop.
+pub fn add_piece(text: str, en: str, ru: str, last: bool) -> str {
+    let out = text.clone()
+    let piece = ""
+    for w in merge(parse_words(en), parse_words(ru)) {
+        if !piece.is_empty() { piece.push(" ") }
+        piece.push(w.text.trim())
+    }
+    if !piece.is_empty() {
+        if out.ends_with("...") {
+            out = out[0..out.len() - 3].clone()
+            piece = lower_first(piece)
+        }
+        if !out.is_empty() { out.push(" ") }
+        out.push(piece)
+    }
+    if last && out.ends_with("...") { out[0..out.len() - 2].clone() } else { out }
+}
+
+priv fn utf8(b: [u8]) -> str {
+    try { std.text.from_utf8_slice(b)? } catch { Malformed { .. } => "" }
+}
+
+@export("thx_cut")
+pub fn thx_cut(pcm: [f32]) -> u64 { cut_at(pcm) }
+
+/// Writes the new text to `out` and returns its length in bytes; if that is over the size of `out`, nothing is written.
+@export("thx_add")
+pub fn thx_add(text: [u8], en: [u8], ru: [u8], last: u64, mut out: [u8]) -> u64 {
+    let s = add_piece(utf8(text), utf8(en), utf8(ru), last == 1)
+    let b = std.bytes.of_str(s)
+    if b.len() <= out.len() { for i in 0..b.len() { out[i] = b[i] } }
+    b.len()
+}

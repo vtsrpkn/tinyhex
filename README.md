@@ -14,6 +14,21 @@ blood test
 build/tinyhex voice.ogg      # transcribes an audio or video file to stdout
 ```
 
+## iPhone keyboard
+
+Switch to the tinyhex keyboard in any app, tap the big button, speak, tap again: the text appears at the cursor. Recording and recognition both happen inside the keyboard, offline. Needs iOS 26.
+
+```sh
+scripts/ios.sh --test       # dictates a spoken phrase in the simulator
+scripts/ios.sh --install    # builds for the connected iPhone and installs
+```
+
+Then open tinyhex on the iPhone and follow its three steps. With a free Apple account the app stops opening after 7 days; run `--install` again.
+
+iOS refuses the microphone to keyboards, so an invisible web page inside the keyboard records, as in Raycast, Hex and others. Apple does not document this and could close it. Hiding the keyboard ends the recording; its text waits for the next time the keyboard opens.
+
+A keyboard also gets little memory, so speech is cut at pauses into pieces of 6 to 12 seconds and decoded while you speak. On a Mac this keeps a minute of speech at 110 MB instead of 230.
+
 ## How it works
 
 | File | Does |
@@ -23,6 +38,9 @@ build/tinyhex voice.ogg      # transcribes an audio or video file to stdout
 | `scope.blood` | the indicator animation, ported from Blood Hex (MIT) |
 | `history.blood` | `~/Library/Application Support/tinyhex/history.jsonl` |
 | `main.blood` | event loop and command line |
+| `phone.blood` | iPhone: where to cut speech and how to join the pieces |
+| `ios/Keyboard` | iPhone: the keyboard, its microphone and the model thread |
+| `ios/App` | iPhone: permission, setup steps and a field to try it |
 | `mac/host.m` | key, microphone, files, model threads, paste, menu bar icon |
 
 TinyASR hears one language per pass, so each recording is decoded as English and as Russian at the same time. Cyrillic stretches come from the Russian pass and the rest from the English one. Word error rate on 40 Russian, 40 English and 30 joined FLEURS clips:

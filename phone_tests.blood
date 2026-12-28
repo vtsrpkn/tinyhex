@@ -1,0 +1,46 @@
+namespace tinyhex
+
+/// Loud everywhere except in the given stretches (start and end in seconds).
+priv fn speech(seconds: f64, pauses: Vec<(f64, f64)>) -> Vec<f32> {
+    let n = (seconds * 16000.0).to_u64()
+    let out = Vec.with_capacity<f32>(n)
+    for i in 0..n {
+        let t = i.to_f64() / 16000.0
+        let v: f32 = if i % 2 == 0 { 0.2 } else { -0.2 }
+        for (a, b) in pauses { if t >= a && t < b { v = 0.0 } }
+        out.push(v)
+    }
+    out
+}
+
+test "a short recording is not cut" {
+    assert cut_at(speech(11.9, [(7.0, 8.0)]).view_of()) == 0
+}
+
+test "the cut falls in the middle of the longest pause after six seconds" {
+    let at = cut_at(speech(13.0, [(2.0, 4.0), (7.0, 7.2), (9.0, 9.6)]).view_of()).to_f64() / 16000.0
+    assert at > 9.2 && at < 9.4
+}
+
+test "speech without a pause is still cut" {
+    let at = cut_at(speech(13.0, []).view_of())
+    assert at >= 6 * 16000 && at <= 12 * 16000
+}
+
+test "pieces join into one text" {
+    let a = add_piece("", "[]", r#"[{"text":"Мы","start":0.1,"end":0.4},{"text":"поехали...","start":0.5,"end":0.9}]"#, false)
+    let b = add_piece(a, "[]", r#"[{"text":"Домой","start":0.1,"end":0.4},{"text":"вчера.","start":0.5,"end":0.9}]"#, false)
+    assert b == "Мы поехали домой вчера."
+    let c = add_piece(b, r#"[{"text":"GPT...","start":0.1,"end":0.4}]"#, "[]", true)
+    assert c == "Мы поехали домой вчера. GPT."
+}
+
+test "silence at the end closes the sentence" {
+    assert add_piece("Я иду...", "[]", "[]", true) == "Я иду."
+    assert add_piece("", "[]", "[]", true) == ""
+}
+
+test "names in capitals keep them after a pause" {
+    let gpt = r#"[{"text":"GPT","start":0.1,"end":0.4},{"text":"works.","start":0.5,"end":0.9}]"#
+    assert add_piece("I think...", gpt, "[]", true) == "I think GPT works."
+}
