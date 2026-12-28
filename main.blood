@@ -1,4 +1,5 @@
-/// Entry point: `tinyhex` opens the app, `tinyhex FILE...` transcribes audio or video files to stdout.
+/// Entry point: `tinyhex` opens the app, `tinyhex FILE...` transcribes audio or video files to stdout,
+/// `tinyhex --login on|off` sets whether the installed app opens at login.
 namespace tinyhex
 
 priv fn model_path(dir: str, name: str) -> str { std.path.join(std.path.join(dir, "models"), name) }
@@ -239,6 +240,10 @@ priv fn gui() -> u8 needs { Host, std.sys.Fs, std.sys.Env, ui.WindowHost } {
 pub fn main() -> u8 {
     provide { std.sys.Host, ui.WindowHost, Host } {
         let args = std.os.args()
-        if args.is_empty() { gui() } else { cli(args) }
+        if args.is_empty() { return gui() }
+        if args[0] == "--login" && args.len() == 2 {
+            return if Host.set_login(if args[1] == "on" { 1 } else { 0 }) == 1 { 0 } else { 1 }
+        }
+        cli(args)
     }
 }

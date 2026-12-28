@@ -10,6 +10,7 @@ A small [Blood](https://github.com/anomalyco/blood) app in the spirit of [Hex](h
 scripts/setup.sh             # once: builds TinyASR (needs Rust) and downloads the model
 scripts/build.sh --install   # builds, signs, copies to /Applications and opens
 blood test
+/Applications/tinyhex.app/Contents/MacOS/tinyhex --login on   # opens at login, also in the menu bar menu
 build/tinyhex voice.ogg      # transcribes an audio or video file to stdout
 ```
 

@@ -31,7 +31,8 @@ pub struct App {
     pub hover: bool = false
     pub trusted: bool = true
     pub mic: u64 = 2
-    pub visible: bool = true
+    /// The host opens the window once it knows the app was not started at login.
+    pub visible: bool = false
     pub entries: Vec<Entry> = []
     pub labels: Vec<str> = []
     /// Index of the entry just copied, for the "Copied" mark.

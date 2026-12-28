@@ -6,6 +6,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Carbon/Carbon.h>
 #import <objc/runtime.h>
+#import <ServiceManagement/ServiceManagement.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -624,11 +625,28 @@ void th_pick_files(void) {
     });
 }
 
-@interface Menu : NSObject
+static bool at_login(void) { return SMAppService.mainAppService.status == SMAppServiceStatusEnabled; }
+
+// Adds the installed app to the login items or removes it. Returns 1 if macOS agreed.
+uint64_t th_set_login(uint64_t on) {
+    NSError *err = nil;
+    SMAppService *app = SMAppService.mainAppService;
+    if (on) [app registerAndReturnError:&err]; else [app unregisterAndReturnError:&err];
+    if (err) NSLog(@"login item: %@", err);
+    // The user switched it off in System Settings before, so only they can switch it on.
+    if (on && app.status == SMAppServiceStatusRequiresApproval) [SMAppService openSystemSettingsLoginItems];
+    return at_login() == (on != 0);
+}
+
+@interface Menu : NSObject <NSMenuDelegate>
+@property(strong) NSMenuItem *login;
 @end
 @implementation Menu
 - (void)pick:(id)s { [self open:s]; th_pick_files(); }
 - (void)open:(id)s { (void)s; [NSApp activateIgnoringOtherApps:YES]; emit(EV_OPEN); }
+- (void)toggleLogin:(id)s { (void)s; th_set_login(!at_login()); }
+- (void)menuNeedsUpdate:(NSMenu *)m { (void)m; self.login.state = at_login() ? NSControlStateValueOn : NSControlStateValueOff; }
+- (void)reopen:(NSAppleEventDescriptor *)e reply:(NSAppleEventDescriptor *)r { (void)r; [self open:e]; }
 - (void)quit:(id)s { (void)s; emit(EV_QUIT); }
 @end
 
@@ -688,7 +706,6 @@ static void accept_drops(NSWindow *w) {
 void th_menu_bar(void) {
     if (g_item) return;
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-    [NSApp activateIgnoringOtherApps:YES];
     for (NSWindow *w in NSApp.windows) {
         if ([w.title isEqualToString:@"tinyhex"]) accept_drops(w);
     }
@@ -698,9 +715,15 @@ void th_menu_bar(void) {
     [m addItemWithTitle:@"History" action:@selector(open:) keyEquivalent:@""].target = g_menu;
     [m addItemWithTitle:@"Transcribe File…" action:@selector(pick:) keyEquivalent:@""].target = g_menu;
     [m addItem:NSMenuItem.separatorItem];
+    g_menu.login = [m addItemWithTitle:@"Open at Login" action:@selector(toggleLogin:) keyEquivalent:@""];
+    g_menu.login.target = g_menu;
+    m.delegate = g_menu;
     [m addItemWithTitle:@"Quit tinyhex" action:@selector(quit:) keyEquivalent:@""].target = g_menu;
     g_item.menu = m;
     th_status(0);
+    // Opening the app again while it runs shows the window, like History in the menu.
+    [NSAppleEventManager.sharedAppleEventManager setEventHandler:g_menu andSelector:@selector(reopen:reply:)
+                                                   forEventClass:kCoreEventClass andEventID:kAEReopenApplication];
     // Closing the window only hides it, so logging out needs its own exit. History is on disk already.
     [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceWillPowerOffNotification object:nil queue:nil
                                                             usingBlock:^(NSNotification *n) { (void)n; _exit(0); }];
@@ -751,6 +774,15 @@ int32_t th_start(const uint8_t *asr, size_t asr_n, const uint8_t *vad, size_t va
     if (pthread_create(&t, NULL, worker, (void *)CFBridgingRetain(@[text_of(asr, asr_n), text_of(vad, vad_n)])) != 0) return -1;
     pthread_detach(t);
     if (interactive) {
+        // The window starts hidden and opens here, except when macOS starts the app at login and nothing needs the user.
+        [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidFinishLaunchingNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
+            (void)note;
+            NSAppleEventDescriptor *e = NSAppleEventManager.sharedAppleEventManager.currentAppleEvent;
+            bool login = [e paramDescriptorForKeyword:keyAEPropData].enumCodeValue == keyAELaunchedAsLogInItem;
+            if (login && th_trusted() && th_mic_status() != 1) return;
+            [NSApp activateIgnoringOtherApps:YES];
+            emit(EV_OPEN);
+        }];
         [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL ok) { (void)ok; }];
         AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge id)kAXTrustedCheckOptionPrompt: @YES});
         watch_access();
