@@ -14,7 +14,7 @@
 #include "tinyasr.h"
 
 enum { EV_DOWN = 'd', EV_UP = 'u', EV_CANCEL = 'c', EV_OPEN = 'o', EV_QUIT = 'q', EV_READY = 'r', EV_FAILED = 'f', EV_RESULT = 't',
-       EV_KEY = 'k', EV_FILE = 'p', EV_FILE_DONE = 'x', EV_HOVER = 'h', EV_LEAVE = 'l' };
+       EV_KEY = 'k', EV_FILE = 'p', EV_FILE_DONE = 'x', EV_HOVER = 'h', EV_LEAVE = 'l', EV_ACCESS = 'a' };
 enum { RATE = 16000, TAIL_MS = 150 };
 
 static int g_pipe[2] = {-1, -1};
@@ -485,6 +485,20 @@ void th_set_key(uint64_t code) { atomic_store(&g_key, code); }
 
 uint64_t th_trusted(void) { return AXIsProcessTrusted() ? 1 : 0; }
 
+// Tells Blood only when a permission changes: every event redraws the windows.
+static void watch_access(void) {
+    static dispatch_source_t timer;
+    static uint64_t last = UINT64_MAX;
+    timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
+    dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, NSEC_PER_SEC, NSEC_PER_SEC / 4);
+    dispatch_source_set_event_handler(timer, ^{
+        uint64_t now = th_trusted() << 8 | th_mic_status();
+        if (now != last) emit(EV_ACCESS);
+        last = now;
+    });
+    dispatch_resume(timer);
+}
+
 void th_open_settings(uint64_t mic) {
     NSString *pane = mic ? @"Privacy_Microphone" : @"Privacy_Accessibility";
     NSString *url = [@"x-apple.systempreferences:com.apple.preference.security?" stringByAppendingString:pane];
@@ -682,6 +696,7 @@ int32_t th_start(const uint8_t *asr, size_t asr_n, const uint8_t *vad, size_t va
     if (interactive) {
         [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio completionHandler:^(BOOL ok) { (void)ok; }];
         AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge id)kAXTrustedCheckOptionPrompt: @YES});
+        watch_access();
         if (pthread_create(&t, NULL, key_thread, NULL) == 0) pthread_detach(t);
     }
     return g_pipe[0];

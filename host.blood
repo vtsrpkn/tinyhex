@@ -32,7 +32,7 @@ pub extern service Host {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Event { None, Down, Up, Cancel, Open, Quit, Ready, Failed, Result, Key, File, FileDone, Hover, Leave }
+pub enum Event { None, Down, Up, Cancel, Open, Quit, Ready, Failed, Result, Key, File, FileDone, Hover, Leave, Access }
 
 pub fn Event.of(b: u64) -> Event {
     match b {
@@ -49,6 +49,7 @@ pub fn Event.of(b: u64) -> Event {
         120 => .FileDone
         104 => .Hover
         108 => .Leave
+        97 => .Access
         _ => .None
     }
 }

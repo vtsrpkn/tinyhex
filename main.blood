@@ -92,6 +92,10 @@ priv fn on_event(mut a: App, ev: Event, dir: str, mut cmds: ui.Cmds<Msg>) needs 
                 std.sys.write_text(std.path.join(dir, "key"), "$key")?
             } catch { _ => a.error = "Could not save the key" }
         }
+        .Access => {
+            a.trusted = Host.trusted() == 1
+            a.mic = Host.mic_status()
+        }
         .Hover => a.hover = true
         .Leave => a.hover = false
         .File => {
@@ -136,10 +140,6 @@ priv fn on_msg(mut a: App, move msg: Msg, dir: str, mut cmds: ui.Cmds<Msg>) need
                 on_event(mut a, ev, dir, mut cmds)
             }
             Host.status(a.icon())
-        }
-        .Tick => {
-            a.trusted = Host.trusted() == 1
-            a.mic = Host.mic_status()
         }
         .Level => a.add_level(Host.level())
         .Progress => a.progress = Host.progress()
@@ -206,7 +206,6 @@ priv fn gui() -> u8 needs { Host, std.sys.Fs, std.sys.Env, ui.WindowHost } {
                 if s.files > 0 { sh.every("progress", std.time.millis(250), Msg.Progress) }
                 if s.phase == .Recording { sh.every("level", std.time.millis(33), Msg.Level) }
                 sh.fd(fd, Msg.Host)
-                sh.every("tick", std.time.seconds(1), Msg.Tick)
             },
             { win, s, mut v => if win == .Hud { draw_hud(s, mut v) } else { draw(s, mut v) } },
             { mut s, move msg, mut cmds => on_msg(mut s, move msg, dir, mut cmds) },

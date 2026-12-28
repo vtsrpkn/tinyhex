@@ -39,7 +39,7 @@ pub struct App {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Msg { Host, Tick, Level, Hide, Copy(u64), Uncopy, Rebind, Progress, Settings(u64), AskClear, KeepHistory, Clear }
+pub enum Msg { Host, Level, Hide, Copy(u64), Uncopy, Rebind, Progress, Settings(u64), AskClear, KeepHistory, Clear }
 
 /// What the host must do after a key event.
 @derive(Copy, Eq, Show)
