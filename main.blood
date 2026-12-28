@@ -156,6 +156,7 @@ priv fn on_msg(mut a: App, move msg: Msg, dir: str, mut cmds: ui.Cmds<Msg>) need
             a.visible = false
             a.capturing = false
             Host.capture(0)
+            Host.yield_focus()
         }
         .Copy(i) => {
             Host.copy(std.bytes.of_str(a.entries[i].text))

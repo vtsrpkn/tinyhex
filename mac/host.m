@@ -647,6 +647,7 @@ uint64_t th_set_login(uint64_t on) {
 - (void)toggleLogin:(id)s { (void)s; th_set_login(!at_login()); }
 - (void)menuNeedsUpdate:(NSMenu *)m { (void)m; self.login.state = at_login() ? NSControlStateValueOn : NSControlStateValueOff; }
 - (void)reopen:(NSAppleEventDescriptor *)e reply:(NSAppleEventDescriptor *)r { (void)r; [self open:e]; }
+- (void)minimize:(NSButton *)b { [b.window performClose:nil]; }
 - (void)quit:(id)s { (void)s; emit(EV_QUIT); }
 @end
 
@@ -702,14 +703,34 @@ static void accept_drops(NSWindow *w) {
     [w registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
 }
 
+// Gives the focus back to the app used before. Call when the window closes: AppKit would leave tinyhex active without a window.
+void th_yield(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (!NSApp.active) return;
+        for (NSWindow *w in NSApp.windows) {
+            if (w.visible && w.canBecomeKeyWindow) return; // reopened, or the file dialog is up
+        }
+        [NSApp hide:nil];
+        // A hidden app could not show the indicator.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+            if (NSApp.hidden) [NSApp unhideWithoutActivation];
+        });
+    });
+}
+
 // Call once the window exists: the UI package makes the app a Dock app when it opens the first one.
 void th_menu_bar(void) {
     if (g_item) return;
     [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-    for (NSWindow *w in NSApp.windows) {
-        if ([w.title isEqualToString:@"tinyhex"]) accept_drops(w);
-    }
     g_menu = [Menu new];
+    for (NSWindow *w in NSApp.windows) {
+        if (![w.title isEqualToString:@"tinyhex"]) continue;
+        accept_drops(w);
+        // Minimizing hides the window like closing does: the app lives in the menu bar, not in the Dock.
+        NSButton *b = [w standardWindowButton:NSWindowMiniaturizeButton];
+        b.target = g_menu;
+        b.action = @selector(minimize:);
+    }
     g_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     NSMenu *m = [NSMenu new];
     [m addItemWithTitle:@"History" action:@selector(open:) keyEquivalent:@""].target = g_menu;
