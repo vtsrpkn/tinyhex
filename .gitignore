@@ -1,0 +1,13 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/tinyhex
+build/
+models/
+vendor/
+.blood/

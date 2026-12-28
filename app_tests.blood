@@ -1,0 +1,50 @@
+namespace tinyhex
+
+priv fn idle() -> App { App { phase: .Idle } }
+
+test "hold records, release transcribes" {
+    let a = idle()
+    assert a.on_key(.Down, 1000) == .Start
+    assert a.icon() == 1
+    assert a.on_key(.Up, 2000) == .Stop
+    assert a.phase == .Idle && a.pending == 1 && a.icon() == 2
+}
+
+test "a tap or a shortcut is not dictation" {
+    let a = idle()
+    let _ = a.on_key(.Down, 1000)
+    assert a.on_key(.Up, 1100) == .Discard
+    let _ = a.on_key(.Down, 2000)
+    assert a.on_key(.Cancel, 2600) == .Discard
+    assert a.on_key(.Up, 2700) == .Nothing
+    assert a.pending == 0
+}
+
+test "the key does nothing until the model is loaded, but works while text is still coming" {
+    let a = App {}
+    assert a.on_key(.Down, 1) == .Nothing
+    a.phase = .Idle
+    a.pending = 1
+    assert a.on_key(.Down, 2) == .Start
+}
+
+test "the window lists history newest first and copies on click" {
+    let a = idle()
+    a.add(Entry { at_ms: 1, text: "первая" }, "Today")
+    a.add(Entry { at_ms: 2, text: "second" }, "Today")
+    let got: Option<Msg> = .None
+    let s = ui.Scene.open<Msg>(256, 560.0, 520.0)
+    let sh = ui.FakeShell {}
+    let _ = s.step_with(a, mut sh, ui.OutlineText {}, draw)
+    let row = ui.key("root").child("list").index(1)
+    s.input_with(
+        mut got,
+        .Activate { id: row },
+        { _, mut v => draw(a, mut v) },
+        { mut g, move msg, move cmds =>
+            g = .Some(msg)
+            move cmds
+        },
+    )
+    assert got == .Some(Msg.Copy(1))
+}

@@ -1,0 +1,113 @@
+/// TinyASR hears one language per pass, so every recording is decoded twice, as English and as Russian.
+/// The Russian pass is reliable wherever it writes Cyrillic. The English pass is reliable everywhere else,
+/// but turns Russian speech into English-looking noise. So Cyrillic stretches come from the Russian pass
+/// and the time between them from the English one.
+namespace tinyhex
+
+@derive(std.Json, Eq, Show)
+pub struct Word {
+    pub text: str
+    pub start: f64
+    pub end: f64
+}
+
+/// The last word of a pass can claim all the time up to the next speech; no real word is this long.
+priv const MAX_WORD_S: f64 = 0.8
+/// A shorter gap between Russian words is a pause, not an English phrase the Russian pass missed.
+priv const MIN_GAP_S: f64 = 0.8
+priv const FOREVER: f64 = 1.0e9
+
+@derive(Copy, Eq)
+priv enum Script { Cyrillic, Latin, Neither }
+
+priv fn script(s: str) -> Script {
+    for c in s.chars() {
+        if c >= 0x0400 && c <= 0x04FF { return .Cyrillic }
+        if (c >= 65 && c <= 90) || (c >= 97 && c <= 122) { return .Latin }
+    }
+    .Neither
+}
+
+/// Parses host output: one JSON array of words per line.
+pub fn parse_words(text: str) -> Vec<Word> {
+    let out: Vec<Word> = []
+    for line in text.lines() {
+        if line.is_empty() { continue }
+        let part: Vec<Word> = try { std.json.decode<Vec<Word>>(line)? } catch { std.json.Bad { .. } => [] }
+        for w in part { out.push(w.clone()) }
+    }
+    out
+}
+
+/// Whether each word belongs to a Cyrillic stretch. Numbers take the script of the word before them, or after.
+priv fn cyrillic_flags(ws: Vec<Word>) -> Vec<bool> {
+    let first: Script = .Neither
+    for w in ws {
+        if first == .Neither { first = script(w.text) }
+    }
+    let last = first
+    let out: Vec<bool> = []
+    for w in ws {
+        let s = script(w.text)
+        if s != .Neither { last = s }
+        out.push(last != .Latin)
+    }
+    out
+}
+
+priv fn push_between(mut out: Vec<Word>, en: Vec<Word>, ru: Vec<Word>, from: f64, to: f64) {
+    let e: Vec<Word> = []
+    let r: Vec<Word> = []
+    for w in en { if inside(w, from, to) { e.push(w.clone()) } }
+    for w in ru { if inside(w, from, to) { r.push(w.clone()) } }
+    let use_en = e.len() >= 3 && e.len() * 10 >= r.len() * 7 && to - from > MIN_GAP_S
+    if use_en { for w in e { out.push(w.clone()) } } else { for w in r { out.push(w.clone()) } }
+}
+
+priv fn inside(w: Word, from: f64, to: f64) -> bool {
+    let mid = (w.start + w.end) / 2.0
+    mid >= from && mid < to
+}
+
+pub fn merge(en: Vec<Word>, ru: Vec<Word>) -> Vec<Word> {
+    let cyr = cyrillic_flags(ru)
+    // A lone Cyrillic word amid Latin ones is a mishearing, unless it is all that was said.
+    let need: u64 = if ru.len() == 1 { 1 } else { 2 }
+    let out: Vec<Word> = []
+    let rest: Vec<Word> = []
+    let firm: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < ru.len() {
+        let j = i
+        while j < ru.len() && cyr[j] == cyr[i] { j += 1 }
+        if cyr[i] && j - i >= need { firm.push((i, j)) } else { for w in ru.slice(i, j) { rest.push(w.clone()) } }
+        i = j
+    }
+    if firm.is_empty() {
+        return if !en.is_empty() && en.len() * 2 >= ru.len() { en.clone() } else { ru.clone() }
+    }
+    let t: f64 = 0.0
+    for (a, b) in firm {
+        for k in a..b {
+            // Also looks inside a Cyrillic stretch: the Russian pass can skip English without a trace.
+            push_between(mut out, en, rest, t, ru[k].start)
+            out.push(ru[k].clone())
+            let span = ru[k].end - ru[k].start
+            t = if span > MAX_WORD_S { ru[k].start + MAX_WORD_S } else { ru[k].end }
+        }
+    }
+    push_between(mut out, en, rest, t, FOREVER)
+    out
+}
+
+/// Joins words into text. A trailing "..." only means the recording ended close to the last word.
+pub fn join_words(ws: Vec<Word>) -> str {
+    let s = ""
+    for w in ws {
+        if !s.is_empty() { s.push(" ") }
+        s.push(w.text.trim())
+    }
+    if s.ends_with("...") { s[0..s.len() - 2].clone() } else { s }
+}
+
+pub fn transcript(en: str, ru: str) -> str { join_words(merge(parse_words(en), parse_words(ru))) }

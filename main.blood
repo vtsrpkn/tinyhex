@@ -1,0 +1,158 @@
+/// Entry point: `tinyhex` opens the app, `tinyhex FILE.f32...` transcribes raw 16 kHz mono f32 files to stdout.
+namespace tinyhex
+
+priv fn model_path(dir: str, name: str) -> str { std.path.join(std.path.join(dir, "models"), name) }
+
+/// Models sit in the bundle's Resources; a bare development binary falls back to the working directory.
+priv fn start(interactive: u64) -> i32 needs { Host, std.sys.Fs } {
+    let dir = read_text() { mut b => Host.resources(mut b) }
+    let bundled = try { std.sys.Fs.exists(model_path(dir, "silero_vad.onnx"))? } catch { std.sys.IoError { .. } => false }
+    if !bundled { dir = "." }
+    let asr = std.bytes.of_str(model_path(dir, "en-ru-uk.tzf"))
+    let vad = std.bytes.of_str(model_path(dir, "silero_vad.onnx"))
+    Host.start(asr, vad, interactive)
+}
+
+/// Takes the oldest finished recording and returns its joined text.
+priv fn take_text() -> str needs { Host } {
+    let en = read_text() { mut b => Host.result(0, mut b) }
+    let ru = read_text() { mut b => Host.result(1, mut b) }
+    let _ = Host.result_pop()
+    transcript(en, ru)
+}
+
+priv fn cli(files: Vec<str>) -> u8 needs { Host, std.sys.Fs, std.sys.Stdio } {
+    if start(0) < 0 || Event.of(Host.wait()) != .Ready {
+        std.sys.Stdio.eprintln("model: ${read_text() { mut b => Host.error(mut b) }}")
+        return 1
+    }
+    for f in files {
+        if Host.feed_file(std.bytes.of_str(f)) == 0 {
+            std.sys.Stdio.eprintln("cannot read $f")
+            return 1
+        }
+        let _ = Host.wait()
+        let line = "${take_text()}\n"
+        try { std.sys.Stdio.write_out(line)? } catch { _ => return 1 }
+    }
+    0
+}
+
+priv fn time_label(ms: u64) -> str needs { Host } { read_text() { mut b => Host.time_label(ms, mut b) } }
+
+priv fn on_event(mut a: App, ev: Event, dir: str, mut cmds: ui.Cmds<Msg>) needs { Host, std.sys.Fs } {
+    match ev {
+        .Ready => a.phase = .Idle
+        .Failed => {
+            a.phase = .Failed
+            a.error = read_text() { mut b => Host.error(mut b) }
+        }
+        .Open => a.visible = true
+        .Quit => cmds.quit()
+        .Result => {
+            if a.pending > 0 { a.pending -= 1 }
+            let text = take_text()
+            if text.is_empty() { return }
+            let _ = Host.paste(std.bytes.of_str(text))
+            let e = Entry { at_ms: Host.now_ms(), text: move text }
+            try { append_history(dir, e)? } catch { _ => a.error = "Could not save history" }
+            let label = time_label(e.at_ms)
+            a.add(move e, move label)
+        }
+        _ => match a.on_key(ev, Host.now_ms()) {
+            .Start => Host.rec_start()
+            .Stop => Host.rec_stop()
+            .Discard => Host.rec_cancel()
+            .Nothing => {}
+        }
+    }
+}
+
+priv fn on_msg(mut a: App, move msg: Msg, dir: str, mut cmds: ui.Cmds<Msg>) needs { Host, std.sys.Fs } {
+    match msg {
+        .Host => {
+            loop {
+                let ev = Event.of(Host.next())
+                if ev == .None { break }
+                on_event(mut a, ev, dir, mut cmds)
+            }
+            Host.status(a.icon())
+        }
+        .Tick => {
+            a.trusted = Host.trusted() == 1
+            a.mic = Host.mic_status()
+        }
+        .Hide => a.visible = false
+        .Copy(i) => {
+            Host.copy(std.bytes.of_str(a.entries[i].text))
+            a.copied = .Some(i)
+            cmds.after(std.time.millis(1500), Msg.Uncopy)
+        }
+        .Uncopy => a.copied = .None
+        .PickKey(code) => {
+            a.key = code
+            Host.set_key(code)
+            try {
+                std.sys.Fs.make_dir_all(dir)?
+                std.sys.write_text(std.path.join(dir, "key"), "$code")?
+            } catch { _ => {} }
+        }
+        .Settings(pane) => Host.open_settings(pane)
+        .AskClear => a.confirm_clear = true
+        .KeepHistory => a.confirm_clear = false
+        .Clear => {
+            a.confirm_clear = false
+            try {
+                clear_history(dir)?
+                a.entries.clear()
+                a.labels.clear()
+            } catch { _ => {} }
+        }
+    }
+}
+
+priv fn gui() -> u8 needs { Host, std.sys.Fs, std.sys.Env, ui.WindowHost } {
+    let dir = data_dir()
+    let a = App { entries: load_history(dir) }
+    for e in a.entries { a.labels.push(time_label(e.at_ms)) }
+    a.key = try { std.num.parse_u64(std.sys.Fs.read_text(std.path.join(dir, "key"))?.trim())? } catch { _ => 54 }
+    if a.key != KEYS[1] && a.key != KEYS[2] { a.key = 54 }
+    Host.set_key(a.key)
+    let fd = start(1)
+    if fd < 0 { return 1 }
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    let menu = false
+    loop {
+        let more = r.next(
+            mut a,
+            { s, mut sh =>
+                sh.window_with(ui.app.MAIN, "tinyhex", ui.app.WindowSpec {
+                    kind: .Standard {
+                        initial_size: ui.app.Size.new(560.0, 520.0)
+                        min: .Some(ui.app.Size.new(460.0, 300.0))
+                        visible: s.visible
+                    }
+                })
+                sh.on_close(Msg.Hide)
+                sh.fd(fd, Msg.Host)
+                sh.every("tick", std.time.seconds(1), Msg.Tick)
+            },
+            { _, s, mut v => draw(s, mut v) },
+            { mut s, move msg, mut cmds => on_msg(mut s, move msg, dir, mut cmds) },
+        )
+        if !more { return 0 }
+        if !menu {
+            menu = true
+            Host.menu_bar()
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, Host } {
+        let args = std.os.args()
+        if args.is_empty() { gui() } else { cli(args) }
+    }
+}

@@ -1,0 +1,54 @@
+/// Bridge to `mac/host.m`. Events arrive as bytes through a pipe; see `Event.of`.
+namespace tinyhex
+
+pub extern service Host {
+    fn start(asr: [u8], vad: [u8], interactive: u64) -> i32 = "th_start"
+    fn next() -> u64 = "th_next"
+    fn wait() -> u64 = "th_wait"
+    fn result(lang: u64, mut out: [u8]) -> u64 = "th_result"
+    fn result_pop() -> u64 = "th_result_pop"
+    fn error(mut out: [u8]) -> u64 = "th_error"
+    fn feed_file(path: [u8]) -> u64 = "th_feed_file"
+    fn rec_start() = "th_rec_start"
+    fn rec_stop() = "th_rec_stop"
+    fn rec_cancel() = "th_rec_cancel"
+    fn mic_status() -> u64 = "th_mic_status"
+    fn trusted() -> u64 = "th_trusted"
+    fn open_settings(mic: u64) = "th_open_settings"
+    fn set_key(code: u64) = "th_set_key"
+    fn copy(text: [u8]) = "th_copy"
+    fn paste(text: [u8]) -> u64 = "th_paste"
+    fn status(mode: u64) = "th_status"
+    fn menu_bar() = "th_menu_bar"
+    fn resources(mut out: [u8]) -> u64 = "th_resources"
+    fn time_label(ms: u64, mut out: [u8]) -> u64 = "th_time_label"
+    fn now_ms() -> u64 = "th_now_ms"
+}
+
+@derive(Copy, Eq, Show)
+pub enum Event { None, Down, Up, Cancel, Open, Quit, Ready, Failed, Result }
+
+pub fn Event.of(b: u64) -> Event {
+    match b {
+        100 => .Down
+        117 => .Up
+        99 => .Cancel
+        111 => .Open
+        113 => .Quit
+        114 => .Ready
+        102 => .Failed
+        116 => .Result
+        _ => .None
+    }
+}
+
+/// Reads a string the host writes into a buffer, growing the buffer when the host reports it needs more.
+pub fn read_text(fill: |mut [u8]| -> u64) -> str {
+    let buf = Vec.filled<u8>(4096, 0)
+    let n = fill(mut buf.items.slice_mut(0, 4096))
+    if n > 4096 {
+        buf = Vec.filled<u8>(n, 0)
+        n = fill(mut buf.items.slice_mut(0, n))
+    }
+    try { std.text.from_utf8_slice(buf.view_of()[0..n])? } catch { Malformed { .. } => "" }
+}

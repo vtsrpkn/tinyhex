@@ -1,0 +1,165 @@
+/// App state, messages and the window. Everything here runs without macOS, so tests drive it directly.
+namespace tinyhex
+
+pub const MIN_HOLD_MS: u64 = 250
+priv const SHOWN: u64 = 200
+
+@derive(Copy, Eq, Show)
+pub enum Phase { Loading, Failed, Idle, Recording }
+
+@derive(Eq, Show)
+pub struct App {
+    pub phase: Phase = .Loading
+    pub down_at: u64 = 0
+    /// Recordings handed to the model whose text has not arrived yet.
+    pub pending: u64 = 0
+    pub key: u64 = 54
+    pub trusted: bool = true
+    pub mic: u64 = 2
+    pub visible: bool = true
+    pub entries: Vec<Entry> = []
+    pub labels: Vec<str> = []
+    /// Index of the entry just copied, for the "Copied" mark.
+    pub copied: Option<u64> = .None
+    pub confirm_clear: bool = false
+    pub error: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum Msg { Host, Tick, Hide, Copy(u64), Uncopy, PickKey(u64), Settings(u64), AskClear, KeepHistory, Clear }
+
+/// What the host must do after a key event.
+@derive(Copy, Eq, Show)
+pub enum Act { Nothing, Start, Stop, Discard }
+
+/// Hold-to-talk rules: start on press, transcribe on release, drop accidental taps and shortcuts such as Cmd+C.
+pub fn App.on_key(mut a: App, ev: Event, now_ms: u64) -> Act {
+    match ev {
+        .Down => {
+            if a.phase != .Idle { return .Nothing }
+            a.phase = .Recording
+            a.down_at = now_ms
+            .Start
+        }
+        .Up => {
+            if a.phase != .Recording { return .Nothing }
+            a.phase = .Idle
+            if now_ms < a.down_at + MIN_HOLD_MS { return .Discard }
+            a.pending += 1
+            .Stop
+        }
+        .Cancel => {
+            if a.phase != .Recording { return .Nothing }
+            a.phase = .Idle
+            .Discard
+        }
+        _ => .Nothing
+    }
+}
+
+pub fn App.add(mut a: App, move e: Entry, move label: str) {
+    a.entries.push(move e)
+    a.labels.push(move label)
+    a.copied = .None
+}
+
+/// Menu bar icon: 0 idle, 1 recording, 2 transcribing.
+pub fn App.icon(a: App) -> u64 {
+    if a.phase == .Recording { 1 } else if a.pending > 0 || a.phase == .Loading { 2 } else { 0 }
+}
+
+pub const KEYS: [u64; 3] = [54, 61, 63]
+
+pub fn key_name(code: u64) -> str {
+    match code {
+        61 => "Right ⌥"
+        63 => "fn"
+        _ => "Right ⌘"
+    }
+}
+
+priv fn headline(a: App) -> str {
+    match a.phase {
+        .Loading => "Loading the model…"
+        .Failed => "The model did not load"
+        .Recording => "Listening…"
+        .Idle => if a.pending > 0 { "Transcribing…" } else { "Hold ${key_name(a.key)} and speak" }
+    }
+}
+
+pub fn draw(a: App, mut v: ui.View<Msg>) {
+    let t = ui.Theme.dark()
+    let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) })
+    v.col("root", ui.Box { h: .Fill, gap: 14.0, style: root }) { mut v =>
+        v.row("head", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            let red = ui.Color.from_rgb(0xFF453A, 1.0)
+            let title = v.style(ui.Style {
+                font: ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+                color: .Some(if a.phase == .Recording { red } else { t.text })
+            })
+            v.text_box("title", headline(a), .Fill, .Hug, title)
+            let names = [key_name(KEYS[0]), key_name(KEYS[1]), key_name(KEYS[2])]
+            let choice: u64 = if a.key == KEYS[1] { 1 } else if a.key == KEYS[2] { 2 } else { 0 }
+            ui.kit.segments(mut v, "key", names, choice, 240.0, .Dark) { i => Msg.PickKey(KEYS[i]) }
+        }
+        if !a.error.is_empty() { ui.kit.callout(mut v, "error", .Danger, "", a.error, .Dark) }
+        if !a.trusted {
+            need(mut v, "ax", "Allow tinyhex in Accessibility. It needs this to see the key and paste text.", 0)
+        }
+        if a.mic == 1 { need(mut v, "mic", "Allow tinyhex to use the microphone.", 1) }
+        if a.entries.is_empty() {
+            let hint = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+            v.text("empty", "What you dictate appears here.", hint)
+            v.spacer("fill", .Fill, .Fill)
+        } else {
+            v.scroll("list", ui.Box { h: .Fill, gap: 6.0 }) { mut v => rows(a, t, mut v) }
+            footer(a, t, mut v)
+        }
+    }
+}
+
+priv fn need(mut v: ui.View<Msg>, key: str, text: str, pane: u64) {
+    v.row(key, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        ui.kit.callout(mut v, "why", .Warn, "", text, .Dark)
+        ui.kit.button(mut v, "open", "Open Settings", ui.kit.ButtonStyle {}, .Dark, Msg.Settings(pane))
+    }
+}
+
+priv fn rows(a: App, t: ui.Theme, mut v: ui.View<Msg>) {
+    let row = v.style(ui.Style {
+        bg: .Some(t.surface)
+        hover_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.06))
+        pressed_bg: .Some(ui.Color.over_srgb(t.surface, t.text, 0.12))
+        radius: 8.0
+        pad: ui.Insets.xy(12.0, 10.0)
+    })
+    let small = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+    let body = v.style(ui.Style { font: ui.Font { line_height: 19.0, ..ui.Font.sized(14.0, ui.FACE_REGULAR) }, color: .Some(t.text) })
+    let n = a.entries.len()
+    let k: u64 = 0
+    while k < n && k < SHOWN {
+        let i = n - 1 - k
+        v.col_ix(i, ui.Box { gap: 4.0, style: row }) { mut v =>
+            v.on_click(Msg.Copy(i))
+            v.text("when", if a.copied == .Some(i) { "Copied" } else { a.labels[i] }, small)
+            v.text_box("text", a.entries[i].text, .Fill, .Hug, body)
+        }
+        k += 1
+    }
+}
+
+priv fn footer(a: App, t: ui.Theme, mut v: ui.View<Msg>) {
+    let small = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_REGULAR), color: .Some(t.muted) })
+    v.row("foot", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+        let n = a.entries.len()
+        let note = if n > SHOWN { "Click to copy. Latest $SHOWN of $n." } else { "Click to copy." }
+        v.text_box("note", if a.confirm_clear { "Delete all $n?" } else { note }, .Fill, .Hug, small)
+        let sm = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
+        if a.confirm_clear {
+            ui.kit.button(mut v, "keep", "Keep", sm, .Dark, Msg.KeepHistory)
+            ui.kit.button(mut v, "delete", "Delete", ui.kit.ButtonStyle { kind: .Danger, size: .Sm }, .Dark, Msg.Clear)
+        } else {
+            ui.kit.button(mut v, "clear", "Clear history", sm, .Dark, Msg.AskClear)
+        }
+    }
+}

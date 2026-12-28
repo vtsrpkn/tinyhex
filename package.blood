@@ -1,0 +1,23 @@
+/// tinyhex: hold a key, speak Russian or English, get text in the focused app. Fully local.
+Package {
+    name: "tinyhex"
+    version: "0.1.0"
+    entry: "tinyhex.main"
+    caps: [.Fs, .Env, .Stdio, .Clock]
+    toolchain: "0.0.25"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: ["th_*"]
+        macos: Link {
+            c_sources: ["mac/host.m"]
+            include_dirs: ["vendor/include"]
+            c_flags: ["-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror"]
+            libs: ["tinyasr"]
+            ld_flags: ["-Lvendor/lib"]
+            frameworks: ["AppKit", "ApplicationServices", "AudioToolbox", "AVFoundation", "Foundation"]
+        }
+    }
+}

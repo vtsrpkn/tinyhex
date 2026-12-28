@@ -1,0 +1,49 @@
+namespace tinyhex
+
+priv fn w(text: str, start: f64) -> Word { Word { text: text.clone(), start, end: start + 0.3 } }
+
+test "Russian speech ignores the noise of the English pass" {
+    let en: Vec<Word> = [w("Perenosic", 1.0), w("church", 1.5), w("comma", 2.0), w("base", 2.4)]
+    let ru: Vec<Word> = [w("Переносчиками", 1.0), w("являются", 1.5), w("свиньи.", 2.1)]
+    assert join_words(merge(en, ru)) == "Переносчиками являются свиньи."
+}
+
+test "English speech uses the English pass even if the Russian one mishears a word" {
+    let en: Vec<Word> = [w("Twentieth", 1.0), w("century", 1.4), w("research", 1.8)]
+    let ru: Vec<Word> = [w("20-х", 1.0), w("century", 1.4), w("research", 1.8)]
+    assert join_words(merge(en, ru)) == "Twentieth century research"
+}
+
+test "a phrase the Russian pass skipped is filled from the English pass" {
+    let ru: Vec<Word> = [w("Привет,", 0.2), w("давай", 0.6), w("так.", 5.0), w("Хорошо.", 5.4)]
+    let en: Vec<Word> = [w("noise", 0.3), w("Deploy", 2.0), w("it", 2.4), w("today.", 2.7)]
+    assert join_words(merge(en, ru)) == "Привет, давай Deploy it today. так. Хорошо."
+}
+
+test "an overlong last word does not hide the English phrase after it" {
+    let ru: Vec<Word> = [w("Не", 0.2), Word { text: "ли?", start: 0.6, end: 20.0 }]
+    let en: Vec<Word> = [w("To", 9.0), w("the", 9.3), w("north.", 9.6)]
+    assert join_words(merge(en, ru)) == "Не ли? To the north."
+}
+
+test "one Russian word, silence and trailing dots" {
+    assert join_words(merge([w("Da.", 0.2)], [w("Да...", 0.2)])) == "Да."
+    assert transcript("", "") == ""
+}
+
+test "host output is parsed line by line" {
+    let line = "[{\"text\":\"Да,\",\"start\":0.5,\"end\":0.9}]\n[{\"text\":\"хорошо.\",\"start\":1.0,\"end\":1.4}]\n"
+    assert transcript("", line) == "Да, хорошо."
+}
+
+test "history survives a restart and a torn line" {
+    provide { std.sys.MemFs } {
+        append_history("/h", Entry { at_ms: 1, text: "раз \"два\"\n" })?
+        append_history("/h", Entry { at_ms: 2, text: "three" })?
+        let all = load_history("/h")
+        assert all.len() == 2
+        assert all[0].text == "раз \"два\"\n"
+        clear_history("/h")?
+        assert load_history("/h").is_empty()
+    }
+}

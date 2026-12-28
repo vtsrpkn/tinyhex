@@ -1,0 +1,37 @@
+/// Append-only history: one JSON object per line in `~/Library/Application Support/tinyhex/history.jsonl`.
+namespace tinyhex
+
+@derive(std.Json, Eq, Show)
+pub struct Entry {
+    pub at_ms: u64
+    pub text: str
+}
+
+pub fn data_dir() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    std.path.join(home, "Library/Application Support/tinyhex")
+}
+
+/// Loads every readable line, oldest first. A line cut short by a crash is skipped.
+pub fn load_history(dir: str) -> Vec<Entry> needs { std.sys.Fs } {
+    let out: Vec<Entry> = []
+    let text = try { std.sys.Fs.read_text(std.path.join(dir, "history.jsonl"))? } catch { _ => "" }
+    for line in text.lines() {
+        if line.is_empty() { continue }
+        try { out.push(std.json.decode<Entry>(line)?) } catch { std.json.Bad { .. } => {} }
+    }
+    out
+}
+
+pub fn append_history(dir: str, e: Entry) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let fd = std.sys.Fs.open(std.path.join(dir, "history.jsonl"), .Append)?
+    defer { try { std.sys.Fs.close(move fd)? } catch { std.sys.IoError { .. } => {} } }
+    let line = std.json.encode(e)
+    line.push("\n")
+    std.sys.Fs.write_all(fd, std.bytes.of_str(line))?
+}
+
+pub fn clear_history(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(std.path.join(dir, "history.jsonl"), "")?
+}
