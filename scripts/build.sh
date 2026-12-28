@@ -12,6 +12,11 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/models"
 cp build/tinyhex "$app/Contents/MacOS/"
 cp mac/Info.plist "$app/Contents/"
 cp models/en-ru-uk.tzf models/silero_vad.onnx "$app/Contents/Resources/models/"
+icons=$(mktemp -d)
+trap 'rm -rf "$icons"' EXIT
+swift mac/icon.swift mac/icon.jpg "$icons"
+iconutil -c icns "$icons/icon.iconset" -o "$app/Contents/Resources/icon.icns"
+cp "$icons"/menu*.png "$app/Contents/Resources/"
 codesign --force --sign "$ID" "$app"
 codesign --verify --strict "$app"
 if [ "${1:-}" = --install ]; then

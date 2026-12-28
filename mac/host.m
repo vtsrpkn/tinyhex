@@ -604,13 +604,18 @@ static Menu *g_menu;
 // 0 idle, 1 recording, 2 transcribing
 void th_status(uint64_t mode) {
     if (!g_item) return;
-    NSString *name = mode == 1 ? @"mic.fill" : mode == 2 ? @"ellipsis" : @"mic";
-    NSImage *img = [NSImage imageWithSystemSymbolName:name accessibilityDescription:@"tinyhex"];
-    if (mode == 1) {
-        img = [img imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPaletteColors:@[NSColor.systemRedColor]]];
-    } else {
-        img.template = YES;
+    NSImage *img = mode == 0 ? [NSImage imageNamed:@"menu"] : nil;
+    img.size = NSMakeSize(18, 18);
+    if (!img) { // busy, or run outside the app bundle
+        NSString *name = mode == 1 ? @"mic.fill" : mode == 2 ? @"ellipsis" : @"mic";
+        img = [NSImage imageWithSystemSymbolName:name accessibilityDescription:@"tinyhex"];
+        if (mode == 1) {
+            img = [img imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPaletteColors:@[NSColor.systemRedColor]]];
+        } else {
+            img.template = YES;
+        }
     }
+    img.accessibilityDescription = @"tinyhex";
     g_item.button.image = img;
 }
 
