@@ -6,6 +6,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <Carbon/Carbon.h>
 #import <objc/runtime.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -591,9 +592,42 @@ uint64_t th_paste(const uint8_t *s, size_t n) {
 
 // ---- Menu bar icon and app ---------------------------------------------------------------------
 
+static void add_files(NSArray<NSURL *> *files) {
+    for (NSURL *u in files) {
+        const char *p = u.path.UTF8String;
+        emit(EV_FILE);
+        th_add_file((const uint8_t *)p, strlen(p));
+    }
+}
+
+// Shows the system file dialog; the chosen files take the same path as dropped ones.
+void th_pick_files(void) {
+    // Deferred: the caller is inside the UI package's event handling.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        static NSOpenPanel *open;
+        [NSApp activateIgnoringOtherApps:YES];
+        if (open) { [open makeKeyAndOrderFront:nil]; return; }
+        open = [NSOpenPanel openPanel];
+        open.allowsMultipleSelection = YES;
+        open.message = @"Choose audio or video files to transcribe";
+        open.prompt = @"Transcribe";
+        NSMutableArray<UTType *> *types = [NSMutableArray arrayWithObject:UTTypeAudiovisualContent];
+        for (NSString *ext in @[@"ogg", @"oga", @"opus"]) { // not always declared as audio
+            UTType *t = [UTType typeWithFilenameExtension:ext];
+            if (t) [types addObject:t];
+        }
+        open.allowedContentTypes = types;
+        [open beginWithCompletionHandler:^(NSModalResponse r) {
+            if (r == NSModalResponseOK) add_files(open.URLs);
+            open = nil;
+        }];
+    });
+}
+
 @interface Menu : NSObject
 @end
 @implementation Menu
+- (void)pick:(id)s { [self open:s]; th_pick_files(); }
 - (void)open:(id)s { (void)s; [NSApp activateIgnoringOtherApps:YES]; emit(EV_OPEN); }
 - (void)quit:(id)s { (void)s; emit(EV_QUIT); }
 @end
@@ -639,11 +673,7 @@ static void accept_drops(NSWindow *w) {
         (void)me;
         emit(EV_LEAVE);
         NSArray<NSURL *> *files = dragged_files(info);
-        for (NSURL *u in files) {
-            const char *p = u.path.UTF8String;
-            emit(EV_FILE);
-            th_add_file((const uint8_t *)p, strlen(p));
-        }
+        add_files(files);
         return files.count > 0;
     };
     class_addMethod(c, @selector(draggingEntered:), imp_implementationWithBlock(enter), "Q@:@");
@@ -666,6 +696,7 @@ void th_menu_bar(void) {
     g_item = [NSStatusBar.systemStatusBar statusItemWithLength:NSSquareStatusItemLength];
     NSMenu *m = [NSMenu new];
     [m addItemWithTitle:@"History" action:@selector(open:) keyEquivalent:@""].target = g_menu;
+    [m addItemWithTitle:@"Transcribe File…" action:@selector(pick:) keyEquivalent:@""].target = g_menu;
     [m addItem:NSMenuItem.separatorItem];
     [m addItemWithTitle:@"Quit tinyhex" action:@selector(quit:) keyEquivalent:@""].target = g_menu;
     g_item.menu = m;

@@ -78,3 +78,21 @@ test "the indicator runs from press to text, then plays its exit and closes" {
     }
     assert !a.hud_open
 }
+
+test "Choose file asks for the file dialog" {
+    let a = idle()
+    let got: Option<Msg> = .None
+    let s = ui.Scene.open<Msg>(256, 560.0, 520.0)
+    let sh = ui.FakeShell {}
+    let _ = s.step_with(a, mut sh, ui.OutlineText {}, draw)
+    s.input_with(
+        mut got,
+        .Activate { id: ui.key("all").child("root").child("head").child("pick") },
+        { _, mut v => draw(a, mut v) },
+        { mut g, move msg, move cmds =>
+            g = .Some(msg)
+            move cmds
+        },
+    )
+    assert got == .Some(Msg.PickFile)
+}

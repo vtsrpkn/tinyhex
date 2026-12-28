@@ -2,7 +2,7 @@
 
 Hold **Right ⌘**, speak Russian, English or both, release. The text is pasted into the focused app and kept in a history you can click to copy. Everything runs on this Mac.
 
-While you speak, the dot-matrix indicator of Hex moves with your voice at the top of the screen. **Change key** in the window takes a mouse button, any single modifier, an F-key or a combination. Drop an audio or video file on the window to transcribe it (anything macOS can open, including Telegram's `.ogg`).
+While you speak, the dot-matrix indicator of Hex moves with your voice at the top of the screen. **Change key** in the window takes a mouse button, any single modifier, an F-key or a combination. Click **Choose file**, or drop an audio or video file on the window, to transcribe it (anything macOS can open, including Telegram's `.ogg`).
 
 A small [Blood](https://github.com/anomalyco/blood) app in the spirit of [Hex](https://github.com/anomalyco/hex/tree/blood), with Telegram's [TinyASR](https://github.com/dkaraush/tinyasr) as the model (40 MB with voice detection).
 

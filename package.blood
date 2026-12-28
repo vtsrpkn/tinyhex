@@ -17,7 +17,7 @@ Package {
             c_flags: ["-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror"]
             libs: ["tinyasr"]
             ld_flags: ["-Lvendor/lib"]
-            frameworks: ["AppKit", "ApplicationServices", "AudioToolbox", "AVFoundation", "Carbon", "Foundation"]
+            frameworks: ["AppKit", "ApplicationServices", "AudioToolbox", "AVFoundation", "Carbon", "Foundation", "UniformTypeIdentifiers"]
         }
     }
 }

@@ -42,7 +42,7 @@ pub struct App {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Msg { Host, Frame, Hide, Copy(u64), Uncopy, Rebind, Progress, Settings(u64), AskClear, KeepHistory, Clear }
+pub enum Msg { Host, Frame, Hide, Copy(u64), Uncopy, Rebind, PickFile, Progress, Settings(u64), AskClear, KeepHistory, Clear }
 
 /// What the host must do after a key event.
 @derive(Copy, Eq, Show)
@@ -143,8 +143,13 @@ priv fn draw_main(a: App, mut v: ui.View<Msg>) {
                 let small = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.muted) })
                 v.text("how", "Mouse button, modifier, F-key or combination", small)
                 ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { size: .Sm }, .Dark, Msg.Rebind)
-            } else if a.trusted {
-                ui.kit.button(mut v, "rebind", "Change key", ui.kit.ButtonStyle { size: .Sm }, .Dark, Msg.Rebind)
+            } else {
+                if a.phase != .Failed {
+                    ui.kit.button(mut v, "pick", "Choose file", ui.kit.ButtonStyle { size: .Sm }, .Dark, Msg.PickFile)
+                }
+                if a.trusted {
+                    ui.kit.button(mut v, "rebind", "Change key", ui.kit.ButtonStyle { size: .Sm }, .Dark, Msg.Rebind)
+                }
             }
         }
         if !a.error.is_empty() { ui.kit.callout(mut v, "error", .Danger, "", a.error, .Dark) }
@@ -159,7 +164,7 @@ priv fn draw_main(a: App, mut v: ui.View<Msg>) {
         }
         if a.entries.is_empty() {
             let hint = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_REGULAR), color: .Some(t.muted) })
-            v.text("empty", "What you dictate appears here. You can also drop an audio or video file.", hint)
+            v.text("empty", "What you dictate appears here. You can also choose or drop an audio or video file.", hint)
             v.spacer("fill", .Fill, .Fill)
         } else {
             v.scroll("list", ui.Box { h: .Fill, gap: 6.0 }) { mut v => rows(a, t, mut v) }

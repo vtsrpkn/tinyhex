@@ -158,6 +158,7 @@ priv fn on_msg(mut a: App, move msg: Msg, dir: str, mut cmds: ui.Cmds<Msg>) need
             cmds.after(std.time.millis(1500), Msg.Uncopy)
         }
         .Uncopy => a.copied = .None
+        .PickFile => Host.pick_files()
         .Settings(pane) => Host.open_settings(pane)
         .AskClear => a.confirm_clear = true
         .KeepHistory => a.confirm_clear = false

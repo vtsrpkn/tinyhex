@@ -9,6 +9,7 @@ pub extern service Host {
     fn result_pop(kind: u64) -> u64 = "th_result_pop"
     fn error(mut out: [u8]) -> u64 = "th_error"
     fn add_file(path: [u8]) = "th_add_file"
+    fn pick_files() = "th_pick_files"
     fn progress() -> f32 = "th_progress"
     fn rec_start() = "th_rec_start"
     fn rec_stop() = "th_rec_stop"
