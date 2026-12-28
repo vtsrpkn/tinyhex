@@ -2,7 +2,7 @@
 
 Hold **Right ⌘**, speak Russian, English or both, release. The text is pasted into the focused app and kept in a history you can click to copy. Everything runs on this Mac.
 
-While you speak, a small indicator at the bottom of the screen shows the sound level. **Change key** in the window takes any single modifier, F-key or combination. Drop an audio or video file on the window to transcribe it (anything macOS can open, including Telegram's `.ogg`).
+While you speak, the dot-matrix indicator of Hex moves with your voice at the top of the screen. **Change key** in the window takes a mouse button, any single modifier, an F-key or a combination. Drop an audio or video file on the window to transcribe it (anything macOS can open, including Telegram's `.ogg`).
 
 A small [Blood](https://github.com/anomalyco/blood) app in the spirit of [Hex](https://github.com/anomalyco/hex/tree/blood), with Telegram's [TinyASR](https://github.com/dkaraush/tinyasr) as the model (40 MB with voice detection).
 
@@ -19,6 +19,7 @@ build/tinyhex voice.ogg      # transcribes an audio or video file to stdout
 |---|---|
 | `merge.blood` | joins the English and Russian passes into one text |
 | `app.blood` | key rules, state, the window and the indicator |
+| `scope.blood` | the indicator animation, ported from Blood Hex (MIT) |
 | `history.blood` | `~/Library/Application Support/tinyhex/history.jsonl` |
 | `main.blood` | event loop and command line |
 | `mac/host.m` | key, microphone, files, model threads, paste, menu bar icon |

@@ -261,15 +261,16 @@ void th_add_file(const uint8_t *path, size_t n) {
 static dispatch_queue_t g_audio; // owns g_queue and g_rec
 static AudioQueueRef g_queue;
 static Rec *g_rec;
-static _Atomic float g_peak; // loudest sample since the last th_level
+static _Atomic float g_rms; // of the latest buffer
 
 static void on_audio(void *user, AudioQueueRef q, AudioQueueBufferRef b, const AudioTimeStamp *t, UInt32 np, const AudioStreamPacketDescription *pd) {
     (void)t, (void)np, (void)pd;
     Rec *rec = (__bridge Rec *)user;
     const float *s = b->mAudioData;
-    float peak = atomic_load(&g_peak);
-    for (UInt32 i = 0; i < b->mAudioDataByteSize / sizeof(float); i++) peak = MAX(peak, fabsf(s[i]));
-    atomic_store(&g_peak, peak);
+    float sum = 0;
+    UInt32 count = b->mAudioDataByteSize / sizeof(float);
+    for (UInt32 i = 0; i < count; i++) sum += s[i] * s[i];
+    if (count) atomic_store(&g_rms, sqrtf(sum / count));
     [g_cond lock];
     if (!rec->done && !rec->cancelled) [rec->pcm appendBytes:b->mAudioData length:b->mAudioDataByteSize];
     [g_cond broadcast];
@@ -295,15 +296,16 @@ void th_rec_start(void) {
         Rec *rec = [Rec new];
         rec->pcm = [NSMutableData dataWithCapacity:RATE * sizeof(float) * 30];
         g_rec = rec;
+        atomic_store(&g_rms, 0.0f);
         push_job(rec);
         AudioStreamBasicDescription fmt = pcm_format();
         if (AudioQueueNewInput(&fmt, on_audio, (__bridge void *)rec, NULL, NULL, 0, &g_queue) != noErr) {
             g_queue = NULL;
             return;
         }
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < 8; i++) {
             AudioQueueBufferRef b;
-            if (AudioQueueAllocateBuffer(g_queue, RATE / 50 * sizeof(float), &b) == noErr) AudioQueueEnqueueBuffer(g_queue, b, 0, NULL);
+            if (AudioQueueAllocateBuffer(g_queue, RATE / 100 * sizeof(float), &b) == noErr) AudioQueueEnqueueBuffer(g_queue, b, 0, NULL);
         }
         AudioQueueStart(g_queue, NULL);
     });
@@ -320,11 +322,8 @@ void th_rec_cancel(void) {
     dispatch_async(g_audio, ^{ close_mic(true); });
 }
 
-// Loudness since the last call: 0 is -50 dB or quieter, 1 is full scale.
-float th_level(void) {
-    float p = atomic_exchange(&g_peak, 0.0f);
-    return p > 0.0f ? MIN(1.0f, MAX(0.0f, 1.0f + 20.0f * log10f(p) / 50.0f)) : 0.0f;
-}
+// Loudness of the microphone right now, as a linear RMS.
+float th_level(void) { return atomic_load(&g_rms); }
 
 // 0 not asked yet, 1 refused, 2 allowed
 uint64_t th_mic_status(void) {
@@ -338,7 +337,8 @@ uint64_t th_mic_status(void) {
 // ---- Hold-to-talk key --------------------------------------------------------------------------
 
 // A key is a virtual key code plus required modifiers in bits 16-19. A lone modifier has none.
-enum { MOD_CMD = 1 << 16, MOD_OPT = 2 << 16, MOD_CTRL = 4 << 16, MOD_SHIFT = 8 << 16, KEY_ESC = 53 };
+// A mouse button is its number (2 middle, 3 and 4 side buttons) with bit 20 set.
+enum { MOUSE = 1 << 20, MOD_CMD = 1 << 16, MOD_OPT = 2 << 16, MOD_CTRL = 4 << 16, MOD_SHIFT = 8 << 16, KEY_ESC = 53 };
 static _Atomic uint64_t g_key = 54;
 static _Atomic bool g_capture;
 static _Atomic uint64_t g_captured;
@@ -399,20 +399,40 @@ static CGEventRef capture_key(CGEventType type, uint64_t code, uint64_t flags, C
     return NULL;
 }
 
+// Any button but left and right can be the key. Apps never see its clicks, so a side button does not also go "back".
+static CGEventRef on_mouse(CGEventType type, CGEventRef e, uint64_t key) {
+    uint64_t button = MOUSE | (uint64_t)CGEventGetIntegerValueField(e, kCGMouseEventButtonNumber);
+    bool down = type == kCGEventOtherMouseDown;
+    if (atomic_load(&g_capture)) {
+        if (down) finish_capture(button);
+        return NULL;
+    }
+    if (button != key) return e;
+    if (down != g_down) {
+        g_down = down;
+        emit(down ? EV_DOWN : EV_UP);
+    }
+    return NULL;
+}
+
 static CGEventRef on_key(CGEventTapProxy p, CGEventType type, CGEventRef e, void *user) {
     (void)p, (void)user;
     uint64_t key = atomic_load(&g_key), key_code = key & 0xFFFF, bit = mod_bit(key_code);
     if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
         CGEventTapEnable(g_tap, true);
         // The release may have been missed while the tap was off.
-        if (g_down && !CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, (CGKeyCode)key_code)) {
+        bool held = key & MOUSE ? CGEventSourceButtonState(kCGEventSourceStateHIDSystemState, (CGMouseButton)key_code)
+                                : CGEventSourceKeyState(kCGEventSourceStateHIDSystemState, (CGKeyCode)key_code);
+        if (g_down && !held) {
             g_down = false;
             emit(EV_UP);
         }
         return e;
     }
     uint64_t flags = CGEventGetFlags(e), code = (uint64_t)CGEventGetIntegerValueField(e, kCGKeyboardEventKeycode);
+    if (type == kCGEventOtherMouseDown || type == kCGEventOtherMouseUp) return on_mouse(type, e, key);
     if (atomic_load(&g_capture)) return capture_key(type, code, flags, e);
+    if (key & MOUSE) return e;
     if (code == key_code) {
         bool down = bit ? (flags & bit) != 0 : type == kCGEventKeyDown;
         if (!bit && !g_down && (!down || mods_of(flags) != (key & ~0xFFFFuLL))) return e;
@@ -451,7 +471,7 @@ uint64_t th_key_name(uint64_t key, uint8_t *out, size_t cap) {
                   @111: @"F12", @105: @"F13", @107: @"F14", @113: @"F15", @106: @"F16", @64: @"F17", @79: @"F18", @80: @"F19", @90: @"F20"};
     }
     uint64_t code = key & 0xFFFF;
-    NSString *name = names[@(code)];
+    NSString *name = key & MOUSE ? (code == 2 ? @"Middle mouse button" : [NSString stringWithFormat:@"Mouse %llu", code + 1]) : names[@(code)];
     if (!name) {
         TISInputSourceRef src = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
         CFDataRef layout = src ? TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) : NULL;
@@ -474,7 +494,8 @@ static void *key_thread(void *arg) {
     (void)arg;
     // An active tap needs only Accessibility, which pasting needs anyway; a listen-only one would add Input Monitoring.
     while (!AXIsProcessTrusted()) usleep(500000);
-    CGEventMask mask = CGEventMaskBit(kCGEventFlagsChanged) | CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp);
+    CGEventMask mask = CGEventMaskBit(kCGEventFlagsChanged) | CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventKeyUp) |
+                       CGEventMaskBit(kCGEventOtherMouseDown) | CGEventMaskBit(kCGEventOtherMouseUp);
     while (!(g_tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, on_key, NULL))) usleep(500000);
     CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(NULL, g_tap, 0), kCFRunLoopCommonModes);
     CFRunLoopRun();
@@ -649,8 +670,8 @@ void th_menu_bar(void) {
                                                             usingBlock:^(NSNotification *n) { (void)n; _exit(0); }];
 }
 
-// Bottom center of the screen under the pointer, above the Dock, for an indicator `w` points wide.
-void th_hud_origin(float w, float *xy, size_t n) {
+// Top center of the screen under the pointer, below the menu bar, for an indicator window of w x h points.
+void th_hud_origin(float w, float h, float *xy, size_t n) {
     if (n < 2) return;
     NSPoint p = NSEvent.mouseLocation;
     NSScreen *at = NSScreen.mainScreen;
@@ -658,8 +679,8 @@ void th_hud_origin(float w, float *xy, size_t n) {
         if (NSMouseInRect(p, s.frame, NO)) at = s;
     }
     NSRect f = at.visibleFrame;
-    xy[0] = (float)(NSMidX(f) - w / 2);
-    xy[1] = (float)(NSMinY(f) + 24);
+    xy[0] = (float)(NSMidX(at.frame) - w / 2);
+    xy[1] = (float)(NSMaxY(f) - h);
 }
 
 uint64_t th_resources(uint8_t *out, size_t cap) {

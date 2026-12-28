@@ -14,7 +14,7 @@ pub extern service Host {
     fn rec_stop() = "th_rec_stop"
     fn rec_cancel() = "th_rec_cancel"
     fn level() -> f32 = "th_level"
-    fn hud_origin(w: f32, mut xy: [f32]) = "th_hud_origin"
+    fn hud_origin(w: f32, h: f32, mut xy: [f32]) = "th_hud_origin"
     fn mic_status() -> u64 = "th_mic_status"
     fn trusted() -> u64 = "th_trusted"
     fn open_settings(mic: u64) = "th_open_settings"

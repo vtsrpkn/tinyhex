@@ -118,10 +118,9 @@ priv fn on_event(mut a: App, ev: Event, dir: str, mut cmds: ui.Cmds<Msg>) needs 
         _ => match a.on_key(ev, Host.now_ms()) {
             .Start => {
                 let xy: [f32; 2] = [0.0, 0.0]
-                Host.hud_origin(HUD_W, mut xy)
+                Host.hud_origin(HUD_W, HUD_H, mut xy)
                 a.hud_x = xy[0]
                 a.hud_y = xy[1]
-                let _ = Host.level()
                 Host.rec_start()
             }
             .Stop => Host.rec_stop()
@@ -132,6 +131,7 @@ priv fn on_event(mut a: App, ev: Event, dir: str, mut cmds: ui.Cmds<Msg>) needs 
 }
 
 priv fn on_msg(mut a: App, move msg: Msg, dir: str, mut cmds: ui.Cmds<Msg>) needs { Host, std.sys.Fs } {
+    if !(msg is .Frame) { a.rev += 1 }
     match msg {
         .Host => {
             loop {
@@ -141,7 +141,7 @@ priv fn on_msg(mut a: App, move msg: Msg, dir: str, mut cmds: ui.Cmds<Msg>) need
             }
             Host.status(a.icon())
         }
-        .Level => a.add_level(Host.level())
+        .Frame => a.frame(std.perf.now_ns(), Host.level())
         .Progress => a.progress = Host.progress()
         .Rebind => {
             a.capturing = !a.capturing
@@ -174,7 +174,8 @@ priv fn on_msg(mut a: App, move msg: Msg, dir: str, mut cmds: ui.Cmds<Msg>) need
 
 priv fn gui() -> u8 needs { Host, std.sys.Fs, std.sys.Env, ui.WindowHost } {
     let dir = data_dir()
-    let a = App { entries: load_history(dir) }
+    let a = App.new()
+    a.entries = load_history(dir)
     for e in a.entries { a.labels.push(label_of(e)) }
     use_key(mut a, try { std.num.parse_u64(std.sys.Fs.read_text(std.path.join(dir, "key"))?.trim())? } catch { _ => 54 })
     let fd = start(1)
@@ -196,7 +197,7 @@ priv fn gui() -> u8 needs { Host, std.sys.Fs, std.sys.Env, ui.WindowHost } {
                 })
                 sh.on_close(Msg.Hide)
                 // Declared only while needed: with two windows open, ui.app polls every 16 ms even if one is hidden.
-                if s.hud_visible() {
+                if s.hud_open {
                     sh.window_with(Win.Hud, "tinyhex indicator", ui.app.WindowSpec {
                         kind: .OverlayHud {
                             size: ui.app.Size.new(HUD_W, HUD_H)
@@ -206,7 +207,7 @@ priv fn gui() -> u8 needs { Host, std.sys.Fs, std.sys.Env, ui.WindowHost } {
                     })
                 }
                 if s.files > 0 { sh.every("progress", std.time.millis(250), Msg.Progress) }
-                if s.phase == .Recording { sh.every("level", std.time.millis(33), Msg.Level) }
+                if s.hud_open { sh.every("frame", std.time.millis(8), Msg.Frame) }
                 sh.fd(fd, Msg.Host)
             },
             { win, s, mut v => if win == .Hud { draw_hud(s, mut v) } else { draw(s, mut v) } },

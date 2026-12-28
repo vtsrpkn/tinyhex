@@ -8,7 +8,6 @@ priv const PREVIEW_BYTES: u64 = 700
 @derive(Copy, Eq, Show)
 pub enum Phase { Loading, Failed, Idle, Recording }
 
-@derive(Eq, Show)
 pub struct App {
     pub phase: Phase = .Loading
     pub down_at: u64 = 0
@@ -32,14 +31,18 @@ pub struct App {
     pub copied: Option<u64> = .None
     pub confirm_clear: bool = false
     pub error: str = ""
-    /// Recent loudness, newest last, each 0 to 1.
-    pub levels: Vec<f32> = []
+    /// The indicator, whether its window is open, and when it last moved.
+    pub scope: DotScope
+    pub hud_open: bool = false
+    pub frame_ns: u64 = 0
+    /// Bumped by every message except animation frames, so those do not rebuild the main window.
+    pub rev: u64 = 0
     pub hud_x: f32 = 0.0
     pub hud_y: f32 = 0.0
 }
 
 @derive(Copy, Eq, Show)
-pub enum Msg { Host, Level, Hide, Copy(u64), Uncopy, Rebind, Progress, Settings(u64), AskClear, KeepHistory, Clear }
+pub enum Msg { Host, Frame, Hide, Copy(u64), Uncopy, Rebind, Progress, Settings(u64), AskClear, KeepHistory, Clear }
 
 /// What the host must do after a key event.
 @derive(Copy, Eq, Show)
@@ -52,7 +55,7 @@ pub fn App.on_key(mut a: App, ev: Event, now_ms: u64) -> Act {
             if a.phase != .Idle { return .Nothing }
             a.phase = .Recording
             a.down_at = now_ms
-            a.levels.clear()
+            a.hud_open = true
             .Start
         }
         .Up => {
@@ -86,45 +89,32 @@ pub fn App.icon(a: App) -> u64 {
 @derive(Copy, Eq, Show)
 pub enum Win { Main, Hud }
 
-pub const HUD_W: f32 = 176.0
-pub const HUD_H: f32 = 40.0
-priv const BARS: u64 = 28
+/// The pill is 112 x 26; the rest is room for its shadow, and the gap below the menu bar.
+pub const HUD_W: f32 = 136.0
+pub const HUD_H: f32 = 50.0
 
-pub fn App.hud_visible(a: App) -> bool { a.phase == .Recording || a.pending > 0 }
+pub fn App.new() -> App { App { scope: DotScope.new() } }
 
-pub fn App.add_level(mut a: App, level: f32) {
-    if a.levels.len() >= BARS { a.levels = a.levels.slice(1, a.levels.len()) }
-    a.levels.push(level)
+pub fn App.hud_mode(a: App) -> HudMode {
+    if a.phase == .Recording { .Listening } else if a.pending > 0 { .Processing } else { .Hidden }
 }
 
-/// The indicator over other apps: a red dot and live loudness while recording, then "Transcribing…".
+/// Moves the indicator to `now_ns`. Its window closes once the exit animation is over.
+pub fn App.frame(mut a: App, now_ns: u64, rms: f32) {
+    let dt = if a.frame_ns == 0 || now_ns < a.frame_ns { 0.008 } else { (now_ns - a.frame_ns).to_f32() / 1.0e9 }
+    let mode = a.hud_mode()
+    let active = a.scope.step_rms(dt, mode, rms)
+    a.scope.warm_lattice()
+    a.hud_open = active
+    a.frame_ns = if active { now_ns } else { 0 }
+}
+
 pub fn draw_hud(a: App, mut v: ui.View<Msg>) {
-    let t = ui.Theme.dark()
-    let pill = v.style(ui.Style {
-        bg: .Some(t.bg)
-        border_w: 1.0
-        border: .Some(t.border)
-        corners: .Capsule
-        pad: ui.Insets.xy(14.0, 0.0)
-    })
-    v.row("hud", ui.Box { h: .Fill, gap: 10.0, align: .Center, style: pill }) { mut v =>
-        if a.phase != .Recording {
-            let st = v.style(ui.Style { font: ui.Font.aligned(13.0, ui.FACE_MEDIUM, .Center), color: .Some(t.muted) })
-            v.text_box("wait", "Transcribing…", .Fill, .Hug, st)
-            return
-        }
-        let dot = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xFF453A, 1.0)), corners: .Capsule })
-        v.rect("dot", ui.Box { w: .Fixed { pt: 9.0 }, h: .Fixed { pt: 9.0 }, style: dot })
-        let bar = v.style(ui.Style { bg: .Some(t.text), corners: .Capsule })
-        v.row("bars", ui.Box { h: .Fill, gap: 2.0, align: .Center }) { mut v =>
-            for i in 0..BARS {
-                // Bars enter from the right; the missing ones on the left are silence.
-                let missing = BARS - a.levels.len()
-                let level: f32 = if i < missing { 0.0 } else { a.levels[i - missing] }
-                v.row_ix(i, ui.Box { w: .Fixed { pt: 2.5 }, h: .Fixed { pt: 2.5 + level * 21.0 }, style: bar }) { mut _ => {} }
-            }
-        }
-    }
+    v.col("hud", ui.Box { h: .Fill }) { mut v => a.scope.draw(mut v, HUD_W, HUD_H) }
+}
+
+pub fn draw(a: App, mut v: ui.View<Msg>) {
+    v.col_rev("all", a.rev, ui.Box { h: .Fill }) { mut v => draw_main(a, mut v) }
 }
 
 priv fn headline(a: App) -> str {
@@ -138,7 +128,7 @@ priv fn headline(a: App) -> str {
     }
 }
 
-pub fn draw(a: App, mut v: ui.View<Msg>) {
+priv fn draw_main(a: App, mut v: ui.View<Msg>) {
     let t = ui.Theme.dark()
     let root = v.style(ui.Style { bg: .Some(t.bg), pad: ui.Insets.all(20.0) })
     v.col("root", ui.Box { h: .Fill, gap: 14.0, style: root }) { mut v =>
@@ -151,7 +141,7 @@ pub fn draw(a: App, mut v: ui.View<Msg>) {
             v.text_box("title", headline(a), .Fill, .Hug, title)
             if a.capturing {
                 let small = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(t.muted) })
-                v.text("how", "A modifier, F-key or combination", small)
+                v.text("how", "Mouse button, modifier, F-key or combination", small)
                 ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { size: .Sm }, .Dark, Msg.Rebind)
             } else if a.trusted {
                 ui.kit.button(mut v, "rebind", "Change key", ui.kit.ButtonStyle { size: .Sm }, .Dark, Msg.Rebind)

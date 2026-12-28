@@ -1,6 +1,10 @@
 namespace tinyhex
 
-priv fn idle() -> App { App { phase: .Idle } }
+priv fn idle() -> App {
+    let a = App.new()
+    a.phase = .Idle
+    a
+}
 
 test "hold records, release transcribes" {
     let a = idle()
@@ -21,7 +25,7 @@ test "a tap or a shortcut is not dictation" {
 }
 
 test "the key does nothing until the model is loaded, but works while text is still coming" {
-    let a = App {}
+    let a = App.new()
     assert a.on_key(.Down, 1) == .Nothing
     a.phase = .Idle
     a.pending = 1
@@ -36,7 +40,7 @@ test "the window lists history newest first and copies on click" {
     let s = ui.Scene.open<Msg>(256, 560.0, 520.0)
     let sh = ui.FakeShell {}
     let _ = s.step_with(a, mut sh, ui.OutlineText {}, draw)
-    let row = ui.key("root").child("list").index(1)
+    let row = ui.key("all").child("root").child("list").index(1)
     s.input_with(
         mut got,
         .Activate { id: row },
@@ -49,15 +53,28 @@ test "the window lists history newest first and copies on click" {
     assert got == .Some(Msg.Copy(1))
 }
 
-test "the indicator shows while recording and until the text arrives" {
+test "the indicator runs from press to text, then plays its exit and closes" {
     let a = idle()
-    assert !a.hud_visible()
+    let now: u64 = 1000000000
     let _ = a.on_key(.Down, 1000)
-    assert a.hud_visible()
-    for _ in 0..100u64 { a.add_level(0.5) }
-    assert a.levels.len() == 28
+    assert a.hud_open && a.hud_mode() == .Listening
+    for _ in 0..60u64 {
+        now += 8000000
+        a.frame(now, 0.1)
+    }
     let _ = a.on_key(.Up, 2000)
-    assert a.hud_visible()
+    for _ in 0..60u64 {
+        now += 8000000
+        a.frame(now, 0.0)
+    }
+    assert a.hud_open && a.hud_mode() == .Processing
     a.pending = 0
-    assert !a.hud_visible()
+    now += 8000000
+    a.frame(now, 0.0)
+    assert a.hud_open
+    for _ in 0..30u64 {
+        now += 8000000
+        a.frame(now, 0.0)
+    }
+    assert !a.hud_open
 }
