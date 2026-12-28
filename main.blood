@@ -195,14 +195,16 @@ priv fn gui() -> u8 needs { Host, std.sys.Fs, std.sys.Env, ui.WindowHost } {
                     }
                 })
                 sh.on_close(Msg.Hide)
-                sh.window_with(Win.Hud, "tinyhex indicator", ui.app.WindowSpec {
-                    kind: .OverlayHud {
-                        size: ui.app.Size.new(HUD_W, HUD_H)
-                        origin: .Some(ui.app.Point.new(s.hud_x, s.hud_y))
-                        ignores_mouse: true
-                        visible: s.hud_visible()
-                    }
-                })
+                // Declared only while needed: with two windows open, ui.app polls every 16 ms even if one is hidden.
+                if s.hud_visible() {
+                    sh.window_with(Win.Hud, "tinyhex indicator", ui.app.WindowSpec {
+                        kind: .OverlayHud {
+                            size: ui.app.Size.new(HUD_W, HUD_H)
+                            origin: .Some(ui.app.Point.new(s.hud_x, s.hud_y))
+                            ignores_mouse: true
+                        }
+                    })
+                }
                 if s.files > 0 { sh.every("progress", std.time.millis(250), Msg.Progress) }
                 if s.phase == .Recording { sh.every("level", std.time.millis(33), Msg.Level) }
                 sh.fd(fd, Msg.Host)
