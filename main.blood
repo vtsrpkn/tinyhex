@@ -36,6 +36,10 @@ priv fn save(mut a: App, move e: Entry, dir: str) needs { Host, std.sys.Fs } {
     a.add(move e, move label)
 }
 
+priv fn rewrite(mut a: App, dir: str) needs { std.sys.Fs } {
+    try { write_history(dir, a.entries)? } catch { _ => a.error = "Could not save history" }
+}
+
 priv fn label_of(e: Entry) -> str needs { Host } {
     let when = read_text() { mut b => Host.time_label(e.at_ms, mut b) }
     if e.source.is_empty() { when } else { "$when · ${e.source}" }
@@ -159,6 +163,16 @@ priv fn on_msg(mut a: App, move msg: Msg, dir: str, mut cmds: ui.Cmds<Msg>) need
         }
         .Uncopy => a.copied = .None
         .PickFile => Host.pick_files()
+        .Remove(i) => {
+            a.remove(i)
+            rewrite(mut a, dir)
+            cmds.after(std.time.millis(8000), Msg.Forget(a.removals))
+        }
+        .Undo => {
+            a.undo()
+            rewrite(mut a, dir)
+        }
+        .Forget(n) => if n == a.removals { a.removed = .None }
         .Settings(pane) => Host.open_settings(pane)
         .AskClear => a.confirm_clear = true
         .KeepHistory => a.confirm_clear = false

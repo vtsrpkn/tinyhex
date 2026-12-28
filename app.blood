@@ -1,6 +1,13 @@
 /// App state, messages and the window. Everything here runs without macOS, so tests drive it directly.
 namespace tinyhex
 
+/// A deleted entry, kept for a few seconds so that Undo can put it back.
+pub struct Removed {
+    pub at: u64
+    pub entry: Entry
+    pub label: str
+}
+
 pub const MIN_HOLD_MS: u64 = 250
 priv const SHOWN: u64 = 200
 priv const PREVIEW_BYTES: u64 = 700
@@ -30,6 +37,9 @@ pub struct App {
     /// Index of the entry just copied, for the "Copied" mark.
     pub copied: Option<u64> = .None
     pub confirm_clear: bool = false
+    pub removed: Option<Removed> = .None
+    /// Counts deletions, so the timer of an older one does not end the Undo of the latest.
+    pub removals: u64 = 0
     pub error: str = ""
     /// The indicator, whether its window is open, and when it last moved.
     pub scope: DotScope
@@ -42,7 +52,7 @@ pub struct App {
 }
 
 @derive(Copy, Eq, Show)
-pub enum Msg { Host, Frame, Hide, Copy(u64), Uncopy, Rebind, PickFile, Progress, Settings(u64), AskClear, KeepHistory, Clear }
+pub enum Msg { Host, Frame, Hide, Copy(u64), Uncopy, Remove(u64), Undo, Forget(u64), Rebind, PickFile, Progress, Settings(u64), AskClear, KeepHistory, Clear }
 
 /// What the host must do after a key event.
 @derive(Copy, Eq, Show)
@@ -77,6 +87,30 @@ pub fn App.on_key(mut a: App, ev: Event, now_ms: u64) -> Act {
 pub fn App.add(mut a: App, move e: Entry, move label: str) {
     a.entries.push(move e)
     a.labels.push(move label)
+    a.copied = .None
+}
+
+/// Deletes one entry and keeps it for `undo`.
+pub fn App.remove(mut a: App, i: u64) {
+    try {
+        let entry = a.entries.remove(i)?
+        let label = a.labels.remove(i)?
+        a.removed = .Some(Removed { at: i, entry: move entry, label: move label })
+    } catch { std.NotFound { .. } => return }
+    a.removals += 1
+    a.copied = .None
+    a.confirm_clear = false
+}
+
+/// Puts the last deleted entry back in its place. New entries only go to the end, so the place is still right.
+pub fn App.undo(mut a: App) {
+    let last: Option<Removed> = .None
+    std.mem.swap(mut a.removed, mut last)
+    let .Some(r) = move last else { return }
+    try {
+        a.entries.insert(r.at, r.entry.clone())?
+        a.labels.insert(r.at, r.label.clone())?
+    } catch { std.NotFound { .. } => {} }
     a.copied = .None
 }
 
@@ -170,8 +204,8 @@ priv fn draw_main(a: App, mut v: ui.View<Msg>) {
             v.spacer("fill", .Fill, .Fill)
         } else {
             v.scroll("list", ui.Box { h: .Fill, gap: 6.0 }) { mut v => rows(a, t, mut v) }
-            footer(a, t, mut v)
         }
+        if !a.entries.is_empty() || a.removed.is_some() { footer(a, t, mut v) }
     }
 }
 
@@ -199,7 +233,10 @@ priv fn rows(a: App, t: ui.Theme, mut v: ui.View<Msg>) {
         let i = n - 1 - k
         v.col_ix(i, ui.Box { gap: 4.0, style: row }) { mut v =>
             v.on_click(Msg.Copy(i))
-            if a.copied == .Some(i) { v.text("when", "Copied", done) } else { v.text("when", a.labels[i], small) }
+            v.row("top", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                if a.copied == .Some(i) { v.text_box("when", "Copied", .Fill, .Hug, done) } else { v.text_box("when", a.labels[i], .Fill, .Hug, small) }
+                ui.kit.icon_button(mut v, "remove", "Delete entry", "trash", .Sm, .Ghost, .Dark, Msg.Remove(i))
+            }
             let e = a.entries[i]
             v.text_box("text", preview(e.text), .Fill, .Hug, body)
         }
@@ -218,6 +255,11 @@ priv fn footer(a: App, t: ui.Theme, mut v: ui.View<Msg>) {
     v.row("foot", ui.Box { gap: 8.0, align: .Center }) { mut v =>
         let n = a.entries.len()
         let note = if n > SHOWN { "Click an entry to copy it. Latest $SHOWN of $n." } else { "Click an entry to copy it." }
+        if a.removed.is_some() {
+            v.text_box("note", "Entry deleted.", .Fill, .Hug, small)
+            ui.kit.button(mut v, "undo", "Undo", ui.kit.ButtonStyle { size: .Sm }, .Dark, Msg.Undo)
+            return
+        }
         v.text_box("note", if a.confirm_clear { (if n == 1 { "Delete the only entry?" } else { "Delete all $n entries?" }) } else { note }, .Fill, .Hug, small)
         let sm = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
         if a.confirm_clear {

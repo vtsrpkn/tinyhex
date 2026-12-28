@@ -1,6 +1,6 @@
 # tinyhex
 
-Hold **Right ⌘**, speak Russian, English or both, release. The text is pasted into the focused app and kept in a history you can click to copy. Everything runs on this Mac.
+Hold **Right ⌘**, speak Russian, English or both, release. The text is pasted into the focused app and kept in a history: click an entry to copy it, or its trash icon to delete it. Everything runs on this Mac.
 
 While you speak, the dot-matrix indicator of Hex moves with your voice at the top of the screen. **Change key** in the window takes a mouse button, any single modifier, an F-key or a combination. Click **Choose file**, or drop an audio or video file on the window, to transcribe it (anything macOS can open, including Telegram's `.ogg`).
 

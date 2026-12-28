@@ -1,4 +1,4 @@
-/// Append-only history: one JSON object per line in `~/Library/Application Support/tinyhex/history.jsonl`.
+/// History: one JSON object per line in `~/Library/Application Support/tinyhex/history.jsonl`.
 namespace tinyhex
 
 @derive(std.Json, Eq, Show)
@@ -32,6 +32,18 @@ pub fn append_history(dir: str, e: Entry) needs { std.sys.Fs } fails { std.sys.I
     let line = std.json.encode(e)
     line.push("\n")
     std.sys.Fs.write_all(fd, std.bytes.of_str(line))?
+}
+
+/// Replaces the whole history. The old file stays intact until the new one is complete.
+pub fn write_history(dir: str, all: Vec<Entry>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = ""
+    for e in all {
+        text.push(std.json.encode(e))
+        text.push("\n")
+    }
+    let path = std.path.join(dir, "history.jsonl")
+    std.sys.write_text("$path.new", text)?
+    std.sys.Fs.rename("$path.new", path)?
 }
 
 pub fn clear_history(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {

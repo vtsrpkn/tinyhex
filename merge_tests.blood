@@ -61,3 +61,17 @@ test "history survives a restart and a torn line" {
         assert load_history("/h").is_empty()
     }
 }
+
+test "deleting an entry survives a restart" {
+    provide { std.sys.MemFs } {
+        append_history("/h", Entry { at_ms: 1, text: "one\n" })?
+        append_history("/h", Entry { at_ms: 2, text: "два", source: "a.ogg" })?
+        let all = load_history("/h")
+        let _ = all.remove(0)?
+        write_history("/h", all)?
+        append_history("/h", Entry { at_ms: 3, text: "three" })?
+        let got = load_history("/h")
+        assert got.len() == 2
+        assert got[0] == Entry { at_ms: 2, text: "два", source: "a.ogg" } && got[1].text == "three"
+    }
+}

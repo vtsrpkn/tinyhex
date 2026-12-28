@@ -96,3 +96,47 @@ test "Choose file asks for the file dialog" {
     )
     assert got == .Some(Msg.PickFile)
 }
+
+test "a deleted entry comes back to its place, even after a new dictation" {
+    let a = idle()
+    a.add(Entry { at_ms: 1, text: "one" }, "1")
+    a.add(Entry { at_ms: 2, text: "two" }, "2")
+    a.remove(0)
+    assert a.entries.len() == 1 && a.entries[0].text == "two" && a.labels[0] == "2"
+    a.add(Entry { at_ms: 3, text: "three" }, "3")
+    a.undo()
+    assert a.entries.len() == 3 && a.entries[0].text == "one" && a.labels[0] == "1"
+    a.undo()
+    assert a.entries.len() == 3
+}
+
+test "the trash button deletes its entry and does not copy it" {
+    let a = idle()
+    a.add(Entry { at_ms: 1, text: "one" }, "1")
+    a.add(Entry { at_ms: 2, text: "two" }, "2")
+    let got: Vec<Msg> = []
+    let s = ui.Scene.open<Msg>(256, 560.0, 520.0)
+    let sh = ui.FakeShell {}
+    let _ = s.step_with(a, mut sh, ui.OutlineText {}, draw)
+    let id = ui.key("all").child("root").child("list").index(0).child("top").child("remove").child("action")
+    let .Some(ix) = s.slab.shown.find(id) else {
+        assert false
+        return
+    }
+    let r = s.slab.shown.presented[ix]
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    for step in 0..3u64 {
+        let input: ui.Input = if step == 0 { .Move { x, y } } else if step == 1 { .Down { x, y } } else { .Up { x, y } }
+        s.input_with(
+            mut got,
+            input,
+            { _, mut v => draw(a, mut v) },
+            { mut g, move msg, move cmds =>
+                g.push(msg)
+                move cmds
+            },
+        )
+    }
+    assert got.len() == 1 && got[0] == Msg.Remove(0)
+}
