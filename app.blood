@@ -252,6 +252,7 @@ priv fn trash(t: ui.Theme, mut v: ui.View<Msg>, msg: Msg) {
         let lit = v.is_hovered(id)
         let hit = v.style(ui.Style {
             font: ui.Font.sized(0.0, 0u8)
+            bg: .Some(t.text.with_alpha(0.0))
             hover_bg: .Some(t.text.with_alpha(0.10))
             pressed_bg: .Some(t.text.with_alpha(0.18))
             radius: 6.0
