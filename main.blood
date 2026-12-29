@@ -207,8 +207,8 @@ priv fn gui() -> u8 needs { Host, std.sys.Fs, std.sys.Env, ui.WindowHost } {
             { s, mut sh =>
                 sh.window_with(Win.Main, "tinyhex", ui.app.WindowSpec {
                     kind: .Standard {
-                        initial_size: ui.app.Size.new(560.0, 520.0)
-                        min: .Some(ui.app.Size.new(460.0, 300.0))
+                        initial_size: ui.Size.new(560.0, 520.0)
+                        min: .Some(ui.Size.new(460.0, 300.0))
                         visible: s.visible
                     }
                 })
@@ -217,7 +217,7 @@ priv fn gui() -> u8 needs { Host, std.sys.Fs, std.sys.Env, ui.WindowHost } {
                 if s.hud_open {
                     sh.window_with(Win.Hud, "tinyhex indicator", ui.app.WindowSpec {
                         kind: .OverlayHud {
-                            size: ui.app.Size.new(HUD_W, HUD_H)
+                            size: ui.Size.new(HUD_W, HUD_H)
                             origin: .Some(ui.app.Point.new(s.hud_x, s.hud_y))
                             ignores_mouse: true
                         }
